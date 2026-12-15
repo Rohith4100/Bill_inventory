@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Bill } from '../models/Bill.js';
 import { createBill, returnBill } from '../services/billingService.js';
+import { PAYMENT_METHODS } from '../utils/constants.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 import { parseISTDateBoundary } from '../utils/timezone.js';
 
@@ -12,6 +13,9 @@ export async function listBills(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const status = req.query.status;
+    const counterId = typeof req.query.counterId === 'string' ? req.query.counterId.trim() : '';
+    const paymentMethod =
+      typeof req.query.paymentMethod === 'string' ? req.query.paymentMethod.trim().toUpperCase() : '';
     const startDate = parseISTDateBoundary(req.query.startDate, false);
     const endDate = parseISTDateBoundary(req.query.endDate, true);
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -27,6 +31,14 @@ export async function listBills(req, res, next) {
 
     if (status === 'COMPLETED' || status === 'RETURNED') {
       query.status = status;
+    }
+
+    if (counterId && counterId !== 'ALL') {
+      query.counterId = counterId;
+    }
+
+    if (paymentMethod && PAYMENT_METHODS.includes(paymentMethod)) {
+      query['payment.method'] = paymentMethod;
     }
 
     if (startDate || endDate) {
@@ -78,7 +90,7 @@ export async function getBillById(req, res, next) {
 
 export async function createBillHandler(req, res, next) {
   try {
-    const { bill, idempotent } = await createBill(req.body);
+    const { bill, idempotent } = await createBill(req.body, req.user);
     res.status(idempotent ? 200 : 201).json({
       success: true,
       data: bill,
@@ -91,7 +103,7 @@ export async function createBillHandler(req, res, next) {
 
 export async function returnBillHandler(req, res, next) {
   try {
-    const updatedBill = await returnBill(req.params.id);
+    const updatedBill = await returnBill(req.params.id, req.user, req.body);
     res.json({
       success: true,
       data: updatedBill,

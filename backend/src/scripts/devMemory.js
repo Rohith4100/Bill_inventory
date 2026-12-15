@@ -2,39 +2,12 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import app from '../app.js';
 import { connectDB } from '../config/db.js';
 import { Product } from '../models/Product.js';
+import { User } from '../models/User.js';
 import { createBill } from '../services/billingService.js';
+import { CATALOGUE_SEED_PRODUCTS } from './catalogueData.js';
+import { seedDemoUsers } from './seedUsers.js';
 
 const PORT = process.env.PORT || 5000;
-
-const SAMPLE_PRODUCTS = [
-  { name: 'Claw Hammer 500g (Fiberglass Handle)', unit: 'piece', sellingPrice: 340, currentStock: 24 },
-  { name: 'Flathead & Phillips Screwdriver Set (6 Pcs)', unit: 'set', sellingPrice: 420, currentStock: 15 },
-  { name: 'Adjustable Spanner 10 inch (Chrome Vanadium)', unit: 'piece', sellingPrice: 285, currentStock: 8 },
-  { name: 'Combination Pliers 8 inch (Insulated)', unit: 'piece', sellingPrice: 210, currentStock: 18 },
-  { name: 'Steel Measuring Tape 5 Meter', unit: 'piece', sellingPrice: 175, currentStock: 6 },
-  { name: 'Hacksaw Frame with 2 Blades', unit: 'piece', sellingPrice: 260, currentStock: 14 },
-  { name: 'MS Wire Nails 2 inch', unit: 'kg', sellingPrice: 115, currentStock: 45.5 },
-  { name: 'Concrete Steel Nails 1.5 inch', unit: 'kg', sellingPrice: 160, currentStock: 7.5 },
-  { name: 'Hex Bolts & Nuts M10 x 50mm (Pack of 50)', unit: 'box', sellingPrice: 380, currentStock: 12 },
-  { name: 'Self-Tapping Wood Screws 1.5 inch (Box of 100)', unit: 'box', sellingPrice: 145, currentStock: 0 },
-  { name: 'PVC Pipe 1 inch (Heavy Duty)', unit: 'meter', sellingPrice: 95, currentStock: 60 },
-  { name: 'GI Pipe 0.75 inch (Galvanized)', unit: 'feet', sellingPrice: 72, currentStock: 80 },
-  { name: 'Brass Bib Cock Water Tap 0.5 inch', unit: 'piece', sellingPrice: 275, currentStock: 5 },
-  { name: 'PTFE Teflon Thread Seal Tape', unit: 'roll', sellingPrice: 25, currentStock: 50 },
-  { name: 'CPVC Elbow 1 inch (90 Degree)', unit: 'piece', sellingPrice: 38, currentStock: 35 },
-  { name: 'OPC 53 Grade Cement (50kg Bag)', unit: 'bag', sellingPrice: 395, currentStock: 30 },
-  { name: 'White Cement (1kg Pack)', unit: 'kg', sellingPrice: 48, currentStock: 22 },
-  { name: 'Drilling Bit HSS 8mm (Metal & Wood)', unit: 'piece', sellingPrice: 110, currentStock: 0 },
-  { name: 'Masonry Concrete Drill Bit 10mm', unit: 'piece', sellingPrice: 140, currentStock: 9 },
-  { name: 'Paint Brush 3 inch (Pure Bristle)', unit: 'piece', sellingPrice: 95, currentStock: 28 },
-  { name: 'Paint Roller 9 inch with Handle', unit: 'piece', sellingPrice: 185, currentStock: 11 },
-  { name: 'Epoxy Adhesive Twin Tube (36g)', unit: 'piece', sellingPrice: 130, currentStock: 19 },
-  { name: 'PVC Solvent Cement Adhesive 250ml', unit: 'piece', sellingPrice: 155, currentStock: 4 },
-  { name: 'Wood Primer & Enamel Thinner', unit: 'litre', sellingPrice: 190, currentStock: 16 },
-  { name: 'FR Copper Electrical Wire 1.5 sq.mm (Red)', unit: 'meter', sellingPrice: 28, currentStock: 150 },
-  { name: 'PVC Electrical Insulation Tape', unit: 'roll', sellingPrice: 20, currentStock: 65 },
-  { name: 'Heavy Duty Extension Spike Guard (4 Socket)', unit: 'piece', sellingPrice: 490, currentStock: 0 },
-];
 
 async function startWithMemoryDb() {
   console.log('Starting in-memory MongoDB Replica Set for local preview...');
@@ -46,7 +19,12 @@ async function startWithMemoryDb() {
 
   await connectDB(uri);
 
-  const inserted = await Product.insertMany(SAMPLE_PRODUCTS);
+  await seedDemoUsers();
+  const users = await User.find({ username: { $in: ['counter1', 'counter2'] } }).lean();
+  const c1 = users.find((u) => u.username === 'counter1');
+  const c2 = users.find((u) => u.username === 'counter2');
+
+  const inserted = await Product.insertMany(CATALOGUE_SEED_PRODUCTS);
   const byName = new Map(inserted.map((p) => [p.name, p]));
   const now = Date.now();
   const dayMs = 24 * 60 * 60 * 1000;
@@ -55,7 +33,9 @@ async function startWithMemoryDb() {
     {
       requestId: 'seed-bill-001',
       customerName: 'Arjun Patel',
+      user: c1,
       createdAt: new Date(now - 3 * dayMs),
+      payment: { method: 'CASH', amountReceived: 2500 },
       items: [
         { productId: byName.get('OPC 53 Grade Cement (50kg Bag)')._id, quantity: 4 },
         { productId: byName.get('MS Wire Nails 2 inch')._id, quantity: 2.5 },
@@ -64,7 +44,14 @@ async function startWithMemoryDb() {
     {
       requestId: 'seed-bill-002',
       customerName: 'Vikram Electricals',
+      user: c2,
       createdAt: new Date(now - 2 * dayMs),
+      payment: {
+        method: 'UPI',
+        provider: 'Google Pay',
+        transactionReference: 'UPI4291084721',
+        confirmed: true,
+      },
       items: [
         { productId: byName.get('FR Copper Electrical Wire 1.5 sq.mm (Red)')._id, quantity: 25 },
         { productId: byName.get('PVC Electrical Insulation Tape')._id, quantity: 5 },
@@ -74,7 +61,14 @@ async function startWithMemoryDb() {
     {
       requestId: 'seed-bill-003',
       customerName: 'Meera Constructions',
+      user: c1,
       createdAt: new Date(now - 1 * dayMs),
+      payment: {
+        method: 'WALLET',
+        provider: 'Paytm Wallet',
+        transactionReference: 'PTM88392019',
+        confirmed: true,
+      },
       items: [
         { productId: byName.get('PVC Pipe 1 inch (Heavy Duty)')._id, quantity: 12 },
         { productId: byName.get('CPVC Elbow 1 inch (90 Degree)')._id, quantity: 6 },
@@ -84,7 +78,9 @@ async function startWithMemoryDb() {
     {
       requestId: 'seed-bill-004',
       customerName: 'Walk-in Customer',
+      user: c2,
       createdAt: new Date(now - 2 * 60 * 60 * 1000),
+      payment: { method: 'CASH', amountReceived: 700 },
       items: [
         { productId: byName.get('Claw Hammer 500g (Fiberglass Handle)')._id, quantity: 1 },
         { productId: byName.get('Paint Brush 3 inch (Pure Bristle)')._id, quantity: 2 },
@@ -93,13 +89,27 @@ async function startWithMemoryDb() {
   ];
 
   for (const b of sampleBills) {
+    const userObj = {
+      userId: String(b.user._id),
+      displayName: b.user.displayName,
+      counterId: b.user.counterId,
+      counterName: b.user.counterName,
+    };
     await createBill(
-      { requestId: b.requestId, customerName: b.customerName, items: b.items },
+      {
+        requestId: b.requestId,
+        customerName: b.customerName,
+        items: b.items,
+        payment: b.payment,
+      },
+      userObj,
       { createdAtOverride: b.createdAt }
     );
   }
 
-  console.log(`Seeded ${inserted.length} products and ${sampleBills.length} sample bills.`);
+  console.log(
+    `Seeded ${inserted.length} products, 2 demo counter accounts, and ${sampleBills.length} sample bills.`
+  );
 
   app.listen(PORT, () => {
     console.log(`HardwareHub backend running at http://localhost:${PORT}`);

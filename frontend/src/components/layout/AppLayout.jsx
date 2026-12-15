@@ -1,16 +1,19 @@
 import {
   BarChart3,
   Calendar,
+  LogOut,
   Menu,
   Monitor,
   Package,
   ReceiptText,
-  Wrench,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
-import { NavLink } from 'react-router-dom';
-import { getTodayISTLabel } from '../../lib/format';
+import { NavLink, useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
+import { useAuth } from '../../context/AuthContext';
+import { SHOP_CONFIG, getTodayISTLabel } from '../../lib/format';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Billing', icon: ReceiptText, end: true },
@@ -20,13 +23,13 @@ const NAV_ITEMS = [
 
 export default function AppLayout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [counter, setCounter] = useState(
-    () => localStorage.getItem('hardwarehub_counter') || 'Counter 1'
-  );
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
 
-  const handleCounterChange = (value) => {
-    setCounter(value);
-    localStorage.setItem('hardwarehub_counter', value);
+  const handleLogout = async () => {
+    await logout();
+    toast.success('Signed out successfully');
+    navigate('/login', { replace: true });
   };
 
   return (
@@ -47,9 +50,11 @@ export default function AppLayout({ children }) {
       >
         <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
-              <Wrench className="h-5 w-5" />
-            </div>
+            <img
+              src="/images/logo.jpg"
+              alt="HardwareHub"
+              className="h-9 w-9 rounded-lg object-cover shadow-sm ring-1 ring-white/15"
+            />
             <div>
               <div className="text-base font-bold tracking-tight text-white">HardwareHub</div>
               <div className="text-[11px] font-medium text-slate-400">POS &amp; Inventory</div>
@@ -87,8 +92,8 @@ export default function AppLayout({ children }) {
         </nav>
 
         <div className="border-t border-slate-800 p-4 text-xs text-slate-400">
-          <div className="font-medium text-slate-300">Sri Ganesh Hardware</div>
-          <div className="mt-0.5">GSTIN: 29AABCU9603R1ZM</div>
+          <div className="font-medium text-slate-300">{SHOP_CONFIG.name}</div>
+          <div className="mt-0.5">GSTIN: {SHOP_CONFIG.gstin}</div>
         </div>
       </aside>
 
@@ -111,19 +116,25 @@ export default function AppLayout({ children }) {
           </div>
 
           <div className="flex items-center gap-2.5">
-            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700">
-              <Monitor className="h-3.5 w-3.5 text-blue-600" />
-              <span className="hidden sm:inline text-slate-500">Shop Counter:</span>
-              <select
-                value={counter}
-                onChange={(e) => handleCounterChange(e.target.value)}
-                aria-label="Select shop counter"
-                className="bg-transparent font-semibold text-slate-900 focus:outline-none cursor-pointer"
-              >
-                <option value="Counter 1">Counter 1</option>
-                <option value="Counter 2">Counter 2</option>
-              </select>
+            <div className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700">
+              <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+              <span>{user?.displayName || 'Employee'}</span>
             </div>
+
+            <div className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
+              <Monitor className="h-3.5 w-3.5 text-blue-600" />
+              <span>{user?.counterName || 'Counter'}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-red-50 hover:border-red-200 hover:text-red-700 transition-colors"
+              title="Sign Out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
           </div>
         </header>
 

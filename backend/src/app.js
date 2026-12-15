@@ -1,8 +1,11 @@
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
 import { connectDB } from './config/db.js';
+import { requireAuth } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import authRoutes from './routes/authRoutes.js';
 import billRoutes from './routes/billRoutes.js';
 import productRoutes from './routes/productRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
@@ -28,6 +31,7 @@ app.use(
   })
 );
 
+app.use(cookieParser());
 app.use(express.json({ limit: '1mb' }));
 
 // Ensure MongoDB connection is established (supports Vercel serverless cold starts)
@@ -51,9 +55,10 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-app.use('/api/products', productRoutes);
-app.use('/api/bills', billRoutes);
-app.use('/api/reports', reportRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api/products', requireAuth, productRoutes);
+app.use('/api/bills', requireAuth, billRoutes);
+app.use('/api/reports', requireAuth, reportRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

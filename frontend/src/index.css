@@ -9,27 +9,36 @@
   }
 }
 
-/* Print-specific CSS for clean customer receipt printing */
+/* Print-specific CSS: portal-rendered invoice sits outside #root and .no-print */
 .print-only {
   display: none;
 }
 
 @media print {
   @page {
-    size: auto;
-    margin: 10mm;
+    size: A4 portrait;
+    margin: 12mm;
   }
 
+  html,
   body {
     background: #ffffff !important;
     color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
   }
 
+  #root,
   .no-print {
     display: none !important;
   }
 
+  #print-invoice-portal,
   .print-only {
     display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
   }
 }

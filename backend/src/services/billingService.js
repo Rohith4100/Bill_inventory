@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Bill } from '../models/Bill.js';
 import { BillCounter } from '../models/BillCounter.js';
 import { Product } from '../models/Product.js';
+import { PAYMENT_METHODS } from '../utils/constants.js';
 import {
   ConflictError,
   NotFoundError,
@@ -9,9 +10,11 @@ import {
 } from '../utils/errors.js';
 import {
   calculateBillAmounts,
+  fromPaise,
   isCountUnit,
   roundToThree,
   roundToTwo,
+  toPaise,
 } from '../utils/money.js';
 
 const MAX_TX_RETRIES = 5;
@@ -73,7 +76,59 @@ export async function runInTransaction(workFn) {
   throw lastError;
 }
 
-function validateCreateBillInput({ requestId, customerName, items }) {
+function validatePaymentInput(payment) {
+  if (!payment || typeof payment !== 'object') {
+    throw new ValidationError('Payment details are required');
+  }
+
+  const { method, provider, amountReceived, transactionReference, confirmed } = payment;
+
+  if (!PAYMENT_METHODS.includes(method)) {
+    throw new ValidationError(`Payment method must be one of: ${PAYMENT_METHODS.join(', ')}`);
+  }
+
+  if (method === 'CASH') {
+    const parsedReceived = Number(amountReceived);
+    if (
+      amountReceived === '' ||
+      amountReceived === null ||
+      amountReceived === undefined ||
+      !Number.isFinite(parsedReceived) ||
+      parsedReceived <= 0
+    ) {
+      throw new ValidationError('Valid cash amount received is required');
+    }
+    return {
+      method: 'CASH',
+      provider: '',
+      amountReceived: roundToTwo(parsedReceived),
+      transactionReference: '',
+      confirmed: true,
+    };
+  }
+
+  // UPI or WALLET
+  if (typeof provider !== 'string' || !provider.trim()) {
+    throw new ValidationError(
+      `${method === 'UPI' ? 'UPI application' : 'Wallet provider'} is required`
+    );
+  }
+  if (confirmed !== true) {
+    throw new ValidationError(
+      `Manual payment confirmation is required before completing a ${method} bill`
+    );
+  }
+
+  return {
+    method,
+    provider: provider.trim(),
+    transactionReference:
+      typeof transactionReference === 'string' ? transactionReference.trim() : '',
+    confirmed: true,
+  };
+}
+
+function validateCreateBillInput({ requestId, customerName, items, payment }) {
   if (typeof requestId !== 'string' || !requestId.trim()) {
     throw new ValidationError('requestId is required for idempotent billing');
   }
@@ -129,14 +184,17 @@ function validateCreateBillInput({ requestId, customerName, items }) {
     };
   });
 
+  const normalizedPayment = validatePaymentInput(payment);
+
   return {
     requestId: requestId.trim(),
     customerName: (customerName || '').trim(),
     items: normalizedItems,
+    payment: normalizedPayment,
   };
 }
 
-export async function createBill(payload, options = {}) {
+export async function createBill(payload, user = null, options = {}) {
   const input = validateCreateBillInput(payload || {});
   const { createdAtOverride } = options;
 
@@ -230,10 +288,46 @@ export async function createBill(payload, options = {}) {
         pricedItems.push({
           productId: product._id,
           productName: product.name,
+          imageUrl: product.imageUrl || '',
           unit: product.unit,
           sellingPrice: product.sellingPrice,
           quantity: reqItem.quantity,
         });
+      }
+
+      const financials = calculateBillAmounts(pricedItems);
+      const grandTotalPaise = toPaise(financials.grandTotal);
+
+      // Build authoritative payment record
+      let paymentRecord;
+      if (input.payment.method === 'CASH') {
+        const receivedPaise = toPaise(input.payment.amountReceived);
+        if (receivedPaise < grandTotalPaise) {
+          throw new ValidationError(
+            `Cash received (${fromPaise(receivedPaise).toFixed(2)}) is less than grand total (${financials.grandTotal.toFixed(2)})`
+          );
+        }
+        paymentRecord = {
+          method: 'CASH',
+          provider: '',
+          amountReceived: fromPaise(receivedPaise),
+          changeReturned: fromPaise(receivedPaise - grandTotalPaise),
+          transactionReference: '',
+          status: 'PAID',
+          verificationMode: 'COUNTER_CASH',
+          paidAt: createdAtOverride || new Date(),
+        };
+      } else {
+        paymentRecord = {
+          method: input.payment.method,
+          provider: input.payment.provider,
+          amountReceived: financials.grandTotal,
+          changeReturned: 0,
+          transactionReference: input.payment.transactionReference,
+          status: 'PAID',
+          verificationMode: 'MANUAL_CONFIRMATION',
+          paidAt: createdAtOverride || new Date(),
+        };
       }
 
       const counter = await BillCounter.findOneAndUpdate(
@@ -243,20 +337,31 @@ export async function createBill(payload, options = {}) {
       ).lean();
 
       const billNumber = `BILL-${String(counter.seq).padStart(6, '0')}`;
-      const financials = calculateBillAmounts(pricedItems);
 
       const billDoc = {
         docType: 'BILL',
         billNumber,
         requestId: input.requestId,
         customerName: input.customerName,
+        counterId: user?.counterId || null,
+        counterName: user?.counterName || null,
+        billedBy: {
+          userId: user?.userId || null,
+          displayName: user?.displayName || null,
+        },
         items: financials.items,
         subtotal: financials.subtotal,
         gstRate: financials.gstRate,
         gstAmount: financials.gstAmount,
         grandTotal: financials.grandTotal,
+        payment: paymentRecord,
         status: 'COMPLETED',
         returnedAt: null,
+        refund: {
+          amount: 0,
+          status: 'NOT_APPLICABLE',
+          note: '',
+        },
         ...(createdAtOverride ? { createdAt: createdAtOverride, updatedAt: createdAtOverride } : {}),
       };
 
@@ -265,7 +370,6 @@ export async function createBill(payload, options = {}) {
       return { bill: created.toObject(), idempotent: false };
     });
   } catch (err) {
-    // Handle race condition where two identical requestIds arrive simultaneously
     if (err?.code === 11000 && err?.keyPattern?.requestId) {
       const existing = await Bill.findOne({
         docType: 'BILL',
@@ -279,27 +383,56 @@ export async function createBill(payload, options = {}) {
   }
 }
 
-export async function returnBill(billId) {
+export async function returnBill(billId, user = null, options = {}) {
   if (!mongoose.Types.ObjectId.isValid(billId)) {
     throw new ValidationError('Invalid bill ID');
   }
 
+  const { refundConfirmed = false, refundNote = '' } = options || {};
+
   return runInTransaction(async (session) => {
+    const existing = await Bill.findOne({ _id: billId, docType: 'BILL' })
+      .session(session)
+      .lean();
+
+    if (!existing) {
+      throw new NotFoundError('Bill not found');
+    }
+
+    if (existing.status === 'RETURNED') {
+      throw new ConflictError('Bill has already been returned', 'ALREADY_RETURNED');
+    }
+
+    const paymentMethod = existing.payment?.method;
+    const defaultNote =
+      paymentMethod === 'CASH'
+        ? 'Manual cash refund at counter'
+        : paymentMethod
+          ? `Manual ${paymentMethod} refund verification required (no automatic gateway refund)`
+          : 'Manual refund handling required';
+
     const updatedBill = await Bill.findOneAndUpdate(
       { _id: billId, docType: 'BILL', status: 'COMPLETED' },
-      { $set: { status: 'RETURNED', returnedAt: new Date() } },
+      {
+        $set: {
+          status: 'RETURNED',
+          returnedAt: new Date(),
+          returnedBy: {
+            userId: user?.userId || null,
+            displayName: user?.displayName || null,
+            counterName: user?.counterName || null,
+          },
+          refund: {
+            amount: existing.grandTotal,
+            status: refundConfirmed ? 'MANUAL_CONFIRMED' : 'MANUAL_PENDING',
+            note: (typeof refundNote === 'string' && refundNote.trim()) || defaultNote,
+          },
+        },
+      },
       { new: true, session }
     ).lean();
 
     if (!updatedBill) {
-      const existing = await Bill.findOne({ _id: billId, docType: 'BILL' })
-        .session(session)
-        .lean();
-
-      if (!existing) {
-        throw new NotFoundError('Bill not found');
-      }
-
       throw new ConflictError('Bill has already been returned', 'ALREADY_RETURNED');
     }
 

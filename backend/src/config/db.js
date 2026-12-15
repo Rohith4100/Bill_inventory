@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Bill } from '../models/Bill.js';
 import { BillCounter } from '../models/BillCounter.js';
 import { Product } from '../models/Product.js';
+import { User } from '../models/User.js';
 
 const cached = globalThis.__mongooseCache || {
   conn: null,
@@ -13,7 +14,11 @@ globalThis.__mongooseCache = cached;
 export async function initializeDatabase() {
   if (cached.initialized) return;
 
-  await Promise.all([Product.createIndexes(), Bill.createIndexes()]);
+  await Promise.all([
+    Product.createIndexes(),
+    Bill.createIndexes(),
+    User.createIndexes(),
+  ]);
 
   await BillCounter.updateOne(
     { _id: 'bill_counter' },

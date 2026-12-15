@@ -1,26 +1,36 @@
 import {
   Award,
+  Banknote,
   BarChart3,
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Download,
   Eye,
   IndianRupee,
+  Monitor,
   Receipt,
   RotateCcw,
   Search,
+  Smartphone,
   TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
+import { toast } from 'sonner';
 import BillDetailsModal from '../components/bills/BillDetailsModal';
 import PrintableReceipt from '../components/bills/PrintableReceipt';
 import {
@@ -35,12 +45,20 @@ import {
 } from '../components/ui/UiPrimitives';
 import { api, getApiError } from '../lib/api';
 import { formatDateTimeIST, formatINR, formatStock } from '../lib/format';
+import { downloadBillPdf } from '../lib/invoicePdf';
 
 const TABS = [
   { key: 'history', label: 'Bill History', icon: Receipt },
   { key: 'overview', label: 'Sales Overview', icon: BarChart3 },
   { key: 'bestsellers', label: 'Best Sellers', icon: Award },
 ];
+
+const PAYMENT_COLORS = {
+  CASH: '#10b981',
+  UPI: '#2563eb',
+  WALLET: '#8b5cf6',
+  NOT_RECORDED: '#94a3b8',
+};
 
 export default function BillsPage() {
   const [activeTab, setActiveTab] = useState('history');
@@ -50,6 +68,9 @@ export default function BillsPage() {
   const [reportLoading, setReportLoading] = useState(true);
   const [reportError, setReportError] = useState(null);
   const [bestSellerSort, setBestSellerSort] = useState('revenue');
+  const [reportPeriod, setReportPeriod] = useState('month');
+  const [overviewStartDate, setOverviewStartDate] = useState('');
+  const [overviewEndDate, setOverviewEndDate] = useState('');
 
   // Bill history state
   const [bills, setBills] = useState([]);
@@ -65,11 +86,12 @@ export default function BillsPage() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [counterFilter, setCounterFilter] = useState('ALL');
+  const [paymentFilter, setPaymentFilter] = useState('ALL');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [page, setPage] = useState(1);
 
-  // Modal & Print
   const [selectedBill, setSelectedBill] = useState(null);
   const [printBill, setPrintBill] = useState(null);
 
@@ -85,20 +107,22 @@ export default function BillsPage() {
     setReportLoading(true);
     setReportError(null);
     try {
-      const res = await api.get('/reports', {
-        params: {
-          sortBy: bestSellerSort,
-          ...(startDate ? { startDate } : {}),
-          ...(endDate ? { endDate } : {}),
-        },
-      });
+      const params = {
+        sortBy: bestSellerSort,
+        period: reportPeriod,
+      };
+      if (reportPeriod === 'custom') {
+        if (overviewStartDate) params.startDate = overviewStartDate;
+        if (overviewEndDate) params.endDate = overviewEndDate;
+      }
+      const res = await api.get('/reports', { params });
       setReportData(res.data.data);
     } catch (err) {
       setReportError(getApiError(err).message);
     } finally {
       setReportLoading(false);
     }
-  }, [bestSellerSort, startDate, endDate]);
+  }, [bestSellerSort, reportPeriod, overviewStartDate, overviewEndDate]);
 
   const fetchBills = useCallback(async () => {
     setBillsLoading(true);
@@ -108,6 +132,8 @@ export default function BillsPage() {
         params: {
           search: debouncedSearch,
           status: statusFilter,
+          counterId: counterFilter,
+          ...(paymentFilter !== 'ALL' ? { paymentMethod: paymentFilter } : {}),
           ...(startDate ? { startDate } : {}),
           ...(endDate ? { endDate } : {}),
           page,
@@ -121,7 +147,7 @@ export default function BillsPage() {
     } finally {
       setBillsLoading(false);
     }
-  }, [debouncedSearch, statusFilter, startDate, endDate, page]);
+  }, [debouncedSearch, statusFilter, counterFilter, paymentFilter, startDate, endDate, page]);
 
   useEffect(() => {
     fetchReports();
@@ -139,14 +165,32 @@ export default function BillsPage() {
 
   const triggerPrint = (bill) => {
     setPrintBill(bill);
-    setTimeout(() => {
-      window.print();
-    }, 100);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.print();
+      });
+    });
+  };
+
+  const handleDownloadPdf = (bill) => {
+    try {
+      const file = downloadBillPdf(bill);
+      toast.success(`Downloaded ${file}`);
+    } catch {
+      toast.error('Failed to generate PDF invoice');
+    }
   };
 
   const summary = reportData?.summary;
   const salesOverview = reportData?.salesOverview;
   const bestSellers = reportData?.bestSellers || [];
+  const paymentBreakdown = salesOverview?.paymentBreakdown || [];
+  const counterPerformance = salesOverview?.counterPerformance || [];
+
+  const getPaymentMetrics = (method) => {
+    const found = paymentBreakdown.find((p) => p.method === method);
+    return found || { method, totalSales: 0, transactionCount: 0 };
+  };
 
   return (
     <>
@@ -154,7 +198,8 @@ export default function BillsPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Sales &amp; Bill History</h1>
           <p className="text-sm text-slate-500">
-            Track daily revenue, inspect bills, process returns, and view top-selling items
+            Track daily revenue, inspect bills, process returns, and compare counter &amp; payment
+            performance
           </p>
         </div>
 
@@ -226,14 +271,43 @@ export default function BillsPage() {
           {activeTab === 'history' && (
             <div>
               <div className="grid grid-cols-1 gap-3 border-b border-slate-200 p-4 sm:grid-cols-12 sm:px-6">
-                <div className="relative sm:col-span-4">
+                <div className="relative sm:col-span-3">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search bill # or customer..."
+                    placeholder="Bill # or customer..."
                     className="pl-9"
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <Select
+                    value={counterFilter}
+                    onChange={(e) => {
+                      setCounterFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    aria-label="Filter by counter"
+                  >
+                    <option value="ALL">All Counters</option>
+                    <option value="CTR-001">Counter 1</option>
+                    <option value="CTR-002">Counter 2</option>
+                  </Select>
+                </div>
+                <div className="sm:col-span-2">
+                  <Select
+                    value={paymentFilter}
+                    onChange={(e) => {
+                      setPaymentFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    aria-label="Filter by payment method"
+                  >
+                    <option value="ALL">All Payments</option>
+                    <option value="CASH">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="WALLET">Wallet</option>
+                  </Select>
                 </div>
                 <div className="sm:col-span-2">
                   <Select
@@ -242,14 +316,14 @@ export default function BillsPage() {
                       setStatusFilter(e.target.value);
                       setPage(1);
                     }}
+                    aria-label="Filter by status"
                   >
                     <option value="ALL">All Statuses</option>
                     <option value="COMPLETED">Completed</option>
                     <option value="RETURNED">Returned</option>
                   </Select>
                 </div>
-                <div className="flex items-center gap-2 sm:col-span-3">
-                  <Calendar className="h-4 w-4 shrink-0 text-slate-400" />
+                <div className="flex items-center gap-1.5 sm:col-span-3">
                   <Input
                     type="date"
                     value={startDate}
@@ -259,9 +333,6 @@ export default function BillsPage() {
                     }}
                     aria-label="Start date"
                   />
-                </div>
-                <div className="flex items-center gap-2 sm:col-span-3">
-                  <span className="text-xs text-slate-400">to</span>
                   <Input
                     type="date"
                     value={endDate}
@@ -271,21 +342,6 @@ export default function BillsPage() {
                     }}
                     aria-label="End date"
                   />
-                  {(startDate || endDate || statusFilter !== 'ALL' || search) && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setSearch('');
-                        setStatusFilter('ALL');
-                        setStartDate('');
-                        setEndDate('');
-                        setPage(1);
-                      }}
-                    >
-                      Reset
-                    </Button>
-                  )}
                 </div>
               </div>
 
@@ -303,7 +359,7 @@ export default function BillsPage() {
                 <EmptyState
                   icon={Receipt}
                   title="No bills found"
-                  description="No bills match your current search or date filters."
+                  description="No bills match your current search or filter criteria."
                 />
               ) : (
                 <>
@@ -311,47 +367,74 @@ export default function BillsPage() {
                     <table className="w-full text-left text-sm">
                       <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                         <tr>
-                          <th className="px-5 py-3">Bill No</th>
-                          <th className="px-5 py-3">Date &amp; Time</th>
-                          <th className="px-5 py-3">Customer</th>
-                          <th className="px-5 py-3 text-right">Items</th>
-                          <th className="px-5 py-3 text-right">Grand Total</th>
-                          <th className="px-5 py-3">Status</th>
-                          <th className="px-5 py-3 text-right">Action</th>
+                          <th className="px-4 py-3">Bill No</th>
+                          <th className="px-4 py-3">Date &amp; Time</th>
+                          <th className="px-4 py-3">Customer</th>
+                          <th className="px-4 py-3">Counter / Employee</th>
+                          <th className="px-4 py-3">Payment</th>
+                          <th className="px-4 py-3 text-right">Grand Total</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
                         {bills.map((bill) => (
                           <tr key={bill._id} className="hover:bg-slate-50/80">
-                            <td className="px-5 py-3.5 font-semibold text-slate-900 whitespace-nowrap">
+                            <td className="px-4 py-3 font-semibold text-slate-900 whitespace-nowrap">
                               {bill.billNumber}
                             </td>
-                            <td className="px-5 py-3.5 text-slate-600 whitespace-nowrap">
+                            <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
                               {formatDateTimeIST(bill.createdAt)}
                             </td>
-                            <td className="px-5 py-3.5 text-slate-700">
+                            <td className="px-4 py-3 text-slate-700">
                               {bill.customerName || 'Walk-in Customer'}
                             </td>
-                            <td className="px-5 py-3.5 text-right text-slate-600">
-                              {bill.items?.length || 0}
+                            <td className="px-4 py-3 text-xs">
+                              <div className="font-medium text-slate-800">
+                                {bill.counterName || 'Legacy Bill'}
+                              </div>
+                              <div className="text-slate-500">
+                                {bill.billedBy?.displayName || 'Not Recorded'}
+                              </div>
                             </td>
-                            <td className="px-5 py-3.5 text-right font-semibold text-slate-900 whitespace-nowrap">
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              {bill.payment ? (
+                                <Badge variant="info">
+                                  {bill.payment.method}
+                                  {bill.payment.provider ? ` · ${bill.payment.provider}` : ''}
+                                </Badge>
+                              ) : (
+                                <Badge variant="neutral">Not Recorded</Badge>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right font-semibold text-slate-900 whitespace-nowrap">
                               {formatINR(bill.grandTotal)}
                             </td>
-                            <td className="px-5 py-3.5 whitespace-nowrap">
+                            <td className="px-4 py-3 whitespace-nowrap">
                               <Badge variant={bill.status === 'RETURNED' ? 'danger' : 'success'}>
                                 {bill.status}
                               </Badge>
                             </td>
-                            <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => setSelectedBill(bill)}
-                              >
-                                <Eye className="h-3.5 w-3.5" />
-                                View
-                              </Button>
+                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => setSelectedBill(bill)}
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  View
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  onClick={() => handleDownloadPdf(bill)}
+                                  title="Download PDF Invoice"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  PDF
+                                </Button>
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -394,12 +477,57 @@ export default function BillsPage() {
           {/* Tab 2: Sales Overview */}
           {activeTab === 'overview' && (
             <div className="p-5 sm:p-6 space-y-6">
+              {/* Period Filter Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { key: 'today', label: 'Today' },
+                    { key: 'week', label: 'This Week' },
+                    { key: 'month', label: 'This Month' },
+                    { key: 'custom', label: 'Custom Date Range' },
+                  ].map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => setReportPeriod(p.key)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                        reportPeriod === p.key
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                {reportPeriod === 'custom' && (
+                  <div className="flex items-center gap-2">
+                    <Calendar className="h-4 w-4 text-slate-400" />
+                    <Input
+                      type="date"
+                      value={overviewStartDate}
+                      onChange={(e) => setOverviewStartDate(e.target.value)}
+                      className="w-36"
+                    />
+                    <span className="text-xs text-slate-400">to</span>
+                    <Input
+                      type="date"
+                      value={overviewEndDate}
+                      onChange={(e) => setOverviewEndDate(e.target.value)}
+                      className="w-36"
+                    />
+                  </div>
+                )}
+              </div>
+
               {reportError ? (
                 <ErrorState message={reportError} onRetry={fetchReports} />
               ) : reportLoading && !salesOverview ? (
                 <Skeleton className="h-72 w-full" />
               ) : (
                 <>
+                  {/* Totals Row */}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
                       <div className="text-xs font-medium text-slate-500">Total Sales</div>
@@ -427,6 +555,146 @@ export default function BillsPage() {
                     </div>
                   </div>
 
+                  {/* Payment-Wise Reporting + Donut Chart */}
+                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                    <div className="space-y-3 lg:col-span-5">
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Payment-Wise Sales
+                      </h3>
+                      {[
+                        { key: 'CASH', label: 'Cash Sales', icon: Banknote, color: 'text-emerald-600' },
+                        { key: 'UPI', label: 'UPI Sales', icon: Smartphone, color: 'text-blue-600' },
+                        { key: 'WALLET', label: 'Wallet Sales', icon: Wallet, color: 'text-violet-600' },
+                      ].map(({ key, label, icon: Icon, color }) => {
+                        const m = getPaymentMetrics(key);
+                        return (
+                          <div
+                            key={key}
+                            className="flex items-center justify-between rounded-lg border border-slate-200 bg-white p-3.5"
+                          >
+                            <div className="flex items-center gap-3">
+                              <Icon className={`h-5 w-5 ${color}`} />
+                              <div>
+                                <div className="text-sm font-semibold text-slate-900">{label}</div>
+                                <div className="text-xs text-slate-500">
+                                  {m.transactionCount} transaction{m.transactionCount === 1 ? '' : 's'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-sm font-bold text-slate-900">
+                              {formatINR(m.totalSales)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 p-4 lg:col-span-7">
+                      <h3 className="mb-2 text-sm font-semibold text-slate-900">
+                        Payment Distribution
+                      </h3>
+                      {paymentBreakdown.length === 0 ? (
+                        <EmptyState
+                          icon={BarChart3}
+                          title="No payment data"
+                          description="Completed bills in this period will populate the donut chart."
+                        />
+                      ) : (
+                        <div className="h-64 w-full">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <PieChart>
+                              <Pie
+                                data={paymentBreakdown}
+                                dataKey="totalSales"
+                                nameKey="method"
+                                cx="50%"
+                                cy="50%"
+                                innerRadius={55}
+                                outerRadius={85}
+                                paddingAngle={3}
+                              >
+                                {paymentBreakdown.map((entry) => (
+                                  <Cell
+                                    key={entry.method}
+                                    fill={PAYMENT_COLORS[entry.method] || '#64748b'}
+                                  />
+                                ))}
+                              </Pie>
+                              <Tooltip formatter={(val) => formatINR(val)} />
+                              <Legend />
+                            </PieChart>
+                          </ResponsiveContainer>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Counter-Wise Performance + Bar Chart */}
+                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                    <div className="space-y-3 lg:col-span-5">
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Counter Performance
+                      </h3>
+                      {counterPerformance.length === 0 ? (
+                        <div className="rounded-lg border border-slate-200 p-4 text-xs text-slate-500">
+                          No counter sales recorded in this period.
+                        </div>
+                      ) : (
+                        counterPerformance.map((c) => (
+                          <div
+                            key={c.counterId}
+                            className="rounded-lg border border-slate-200 bg-white p-3.5"
+                          >
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <Monitor className="h-4 w-4 text-blue-600" />
+                                <span className="text-sm font-semibold text-slate-900">
+                                  {c.counterName}
+                                </span>
+                              </div>
+                              <span className="text-sm font-bold text-slate-900">
+                                {formatINR(c.totalSales)}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex justify-between text-xs text-slate-500">
+                              <span>{c.billCount} bills</span>
+                              <span>Avg bill: {formatINR(c.averageBillValue)}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 p-4 lg:col-span-7">
+                      <h3 className="mb-2 text-sm font-semibold text-slate-900">
+                        Counter Comparison
+                      </h3>
+                      {counterPerformance.length === 0 ? (
+                        <EmptyState
+                          icon={Monitor}
+                          title="No counter data"
+                          description="Sales by Counter 1 and Counter 2 will appear here."
+                        />
+                      ) : (
+                        <div className="h-64 w-full">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={counterPerformance}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                              <XAxis dataKey="counterName" tick={{ fontSize: 12, fill: '#64748b' }} />
+                              <YAxis
+                                tick={{ fontSize: 12, fill: '#64748b' }}
+                                tickFormatter={(v) => `₹${v}`}
+                              />
+                              <Tooltip formatter={(val) => [formatINR(val), 'Total Sales']} />
+                              <Bar dataKey="totalSales" fill="#0f172a" radius={[6, 6, 0, 0]} />
+                            </BarChart>
+                          </ResponsiveContainer>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Daily Sales Trend */}
                   <div>
                     <h3 className="mb-3 text-sm font-semibold text-slate-900">
                       Daily Sales Trend (Asia/Kolkata)
@@ -438,14 +706,11 @@ export default function BillsPage() {
                         description="Completed bills will appear in the daily sales chart."
                       />
                     ) : (
-                      <div className="h-80 w-full rounded-lg border border-slate-200 p-4">
+                      <div className="h-72 w-full rounded-lg border border-slate-200 p-4">
                         <ResponsiveContainer width="100%" height="100%">
                           <BarChart data={salesOverview.dailyTrend}>
                             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                            <XAxis
-                              dataKey="date"
-                              tick={{ fontSize: 12, fill: '#64748b' }}
-                            />
+                            <XAxis dataKey="date" tick={{ fontSize: 12, fill: '#64748b' }} />
                             <YAxis
                               tick={{ fontSize: 12, fill: '#64748b' }}
                               tickFormatter={(v) => `₹${v}`}

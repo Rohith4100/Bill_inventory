@@ -12,6 +12,11 @@ const billItemSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    imageUrl: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     unit: {
       type: String,
       required: true,
@@ -30,6 +35,52 @@ const billItemSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 0,
+    },
+  },
+  { _id: false }
+);
+
+const paymentSchema = new mongoose.Schema(
+  {
+    method: {
+      type: String,
+      enum: ['CASH', 'UPI', 'WALLET'],
+      required: true,
+    },
+    provider: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    amountReceived: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    changeReturned: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    transactionReference: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: [100, 'Transaction reference cannot exceed 100 characters'],
+    },
+    status: {
+      type: String,
+      enum: ['PAID'],
+      default: 'PAID',
+    },
+    verificationMode: {
+      type: String,
+      enum: ['COUNTER_CASH', 'MANUAL_CONFIRMATION'],
+      default: 'COUNTER_CASH',
+    },
+    paidAt: {
+      type: Date,
+      default: Date.now,
     },
   },
   { _id: false }
@@ -59,6 +110,28 @@ const billSchema = new mongoose.Schema(
       default: '',
       maxlength: [120, 'Customer name cannot exceed 120 characters'],
     },
+    counterId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    counterName: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    billedBy: {
+      userId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null,
+      },
+      displayName: {
+        type: String,
+        trim: true,
+        default: null,
+      },
+    },
     items: {
       type: [billItemSchema],
       validate: {
@@ -86,6 +159,10 @@ const billSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    payment: {
+      type: paymentSchema,
+      default: null,
+    },
     status: {
       type: String,
       enum: ['COMPLETED', 'RETURNED'],
@@ -94,6 +171,40 @@ const billSchema = new mongoose.Schema(
     returnedAt: {
       type: Date,
       default: null,
+    },
+    returnedBy: {
+      userId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null,
+      },
+      displayName: {
+        type: String,
+        trim: true,
+        default: null,
+      },
+      counterName: {
+        type: String,
+        trim: true,
+        default: null,
+      },
+    },
+    refund: {
+      amount: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+      status: {
+        type: String,
+        enum: ['NOT_APPLICABLE', 'MANUAL_PENDING', 'MANUAL_CONFIRMED'],
+        default: 'NOT_APPLICABLE',
+      },
+      note: {
+        type: String,
+        trim: true,
+        default: '',
+      },
     },
   },
   {
@@ -112,5 +223,7 @@ billSchema.index(
 );
 billSchema.index({ docType: 1, createdAt: -1 });
 billSchema.index({ docType: 1, status: 1, createdAt: -1 });
+billSchema.index({ docType: 1, counterId: 1, createdAt: -1 });
+billSchema.index({ docType: 1, 'payment.method': 1, createdAt: -1 });
 
 export const Bill = mongoose.models.Bill || mongoose.model('Bill', billSchema);

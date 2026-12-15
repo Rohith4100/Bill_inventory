@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { DEFAULT_PRODUCT_IMAGE, PRODUCT_CATEGORIES } from '../utils/constants.js';
 import { ALLOWED_UNITS, roundToTwo, roundToThree } from '../utils/money.js';
 
 const productSchema = new mongoose.Schema(
@@ -9,6 +10,20 @@ const productSchema = new mongoose.Schema(
       trim: true,
       minlength: [1, 'Product name cannot be empty'],
       maxlength: [150, 'Product name cannot exceed 150 characters'],
+    },
+    category: {
+      type: String,
+      required: [true, 'Category is required'],
+      enum: {
+        values: PRODUCT_CATEGORIES,
+        message: `Category must be one of: ${PRODUCT_CATEGORIES.join(', ')}`,
+      },
+      default: 'Hand Tools',
+    },
+    imageUrl: {
+      type: String,
+      trim: true,
+      default: DEFAULT_PRODUCT_IMAGE,
     },
     unit: {
       type: String,
@@ -38,6 +53,7 @@ const productSchema = new mongoose.Schema(
 );
 
 productSchema.index({ name: 1 });
+productSchema.index({ category: 1 });
 productSchema.index({ currentStock: 1 });
 
 export const Product = mongoose.models.Product || mongoose.model('Product', productSchema);

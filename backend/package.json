@@ -9,13 +9,20 @@
     "dev:memory": "node src/scripts/devMemory.js",
     "start": "node src/server.js",
     "seed": "node src/scripts/seed.js",
+    "seed:users": "node src/scripts/seedUsers.js",
+    "migrate": "node src/scripts/migrate.js",
     "test": "vitest run"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cloudinary": "^2.11.0",
+    "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "mongoose": "^8.10.0"
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^8.10.0",
+    "multer": "^2.5.0"
   },
   "devDependencies": {
     "mongodb-memory-server": "^10.1.4",
