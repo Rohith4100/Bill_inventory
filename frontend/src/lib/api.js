@@ -1,6 +1,19 @@
 import axios from 'axios';
 
 const baseURL = import.meta.env.VITE_API_URL || '/api';
+const authTokenKey = 'hardwarehub_auth_token';
+
+export function getAuthToken() {
+  return sessionStorage.getItem(authTokenKey);
+}
+
+export function setAuthToken(token) {
+  if (token) {
+    sessionStorage.setItem(authTokenKey, token);
+  } else {
+    sessionStorage.removeItem(authTokenKey);
+  }
+}
 
 export const api = axios.create({
   baseURL,
@@ -9,6 +22,14 @@ export const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
+});
+
+api.interceptors.request.use((config) => {
+  const token = getAuthToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
 });
 
 let onUnauthorizedCallback = null;
@@ -28,6 +49,7 @@ api.interceptors.response.use(
       !url.includes('/auth/me') &&
       onUnauthorizedCallback
     ) {
+      setAuthToken(null);
       onUnauthorizedCallback();
     }
     return Promise.reject(error);

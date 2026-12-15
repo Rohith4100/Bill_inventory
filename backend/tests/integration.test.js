@@ -46,7 +46,7 @@ async function loginAs(username, password) {
   const agent = request.agent(app);
   const res = await agent.post('/api/auth/login').send({ username, password });
   expect(res.status).toBe(200);
-  return { agent, user: res.body.data.user };
+  return { agent, user: res.body.data.user, token: res.body.data.token };
 }
 
 describe('HardwareHub Auth, Billing, Payments & Reporting Integration Tests', () => {
@@ -59,13 +59,22 @@ describe('HardwareHub Auth, Billing, Payments & Reporting Integration Tests', ()
       .send({ username: 'counter1', password: 'WrongPassword' });
     expect(badLogin.status).toBe(401);
 
-    const { agent: c1Agent, user: c1 } = await loginAs('counter1', 'Counter1@123');
+    const { agent: c1Agent, user: c1, token: c1Token } = await loginAs(
+      'counter1',
+      'Counter1@123'
+    );
     expect(c1.counterId).toBe('CTR-001');
     expect(c1.counterName).toBe('Counter 1');
 
     const meRes = await c1Agent.get('/api/auth/me');
     expect(meRes.status).toBe(200);
     expect(meRes.body.data.user.username).toBe('counter1');
+
+    const bearerMeRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${c1Token}`);
+    expect(bearerMeRes.status).toBe(200);
+    expect(bearerMeRes.body.data.user.username).toBe('counter1');
 
     const { agent: c2Agent, user: c2 } = await loginAs('counter2', 'Counter2@123');
     expect(c2.counterId).toBe('CTR-002');
