@@ -128,13 +128,22 @@ function validatePaymentInput(payment) {
   };
 }
 
-function validateCreateBillInput({ requestId, customerName, items, payment }) {
+function validateCreateBillInput({ requestId, customerName, items, payment, offerPercent }) {
   if (typeof requestId !== 'string' || !requestId.trim()) {
     throw new ValidationError('requestId is required for idempotent billing');
   }
 
   if (customerName !== undefined && typeof customerName !== 'string') {
     throw new ValidationError('customerName must be a string');
+  }
+
+  let normalizedOfferPercent = 0;
+  if (offerPercent !== undefined && offerPercent !== null && offerPercent !== '') {
+    const parsedOffer = Number(offerPercent);
+    if (!Number.isFinite(parsedOffer) || parsedOffer < 0 || parsedOffer > 100) {
+      throw new ValidationError('Offer percentage must be a valid number between 0 and 100');
+    }
+    normalizedOfferPercent = roundToTwo(parsedOffer);
   }
 
   if (!Array.isArray(items) || items.length === 0) {
@@ -191,6 +200,7 @@ function validateCreateBillInput({ requestId, customerName, items, payment }) {
     customerName: (customerName || '').trim(),
     items: normalizedItems,
     payment: normalizedPayment,
+    offerPercent: normalizedOfferPercent,
   };
 }
 
@@ -236,6 +246,17 @@ export async function createBill(payload, user = null, options = {}) {
           throw new NotFoundError(`Product not found: ${reqItem.productId}`);
         }
 
+        if (product.isActive === false) {
+          throw new ConflictError(
+            `${product.name}: This product is no longer available. Please remove it from the bill.`,
+            'PRODUCT_INACTIVE',
+            {
+              productId: String(product._id),
+              productName: product.name,
+            }
+          );
+        }
+
         if (isCountUnit(product.unit) && !Number.isInteger(reqItem.quantity)) {
           throw new ValidationError(
             `Quantity for "${product.name}" (${product.unit}) must be a whole number`
@@ -263,6 +284,7 @@ export async function createBill(payload, user = null, options = {}) {
         const updatedProduct = await Product.findOneAndUpdate(
           {
             _id: product._id,
+            isActive: { $ne: false },
             currentStock: { $gte: reqItem.quantity },
           },
           {
@@ -272,15 +294,27 @@ export async function createBill(payload, user = null, options = {}) {
         ).lean();
 
         if (!updatedProduct) {
+          const latest = await Product.findById(product._id).session(session).lean();
+          if (!latest || latest.isActive === false) {
+            throw new ConflictError(
+              `${product.name}: This product is no longer available. Please remove it from the bill.`,
+              'PRODUCT_INACTIVE',
+              {
+                productId: String(product._id),
+                productName: product.name,
+              }
+            );
+          }
+
           throw new ConflictError(
-            `Insufficient stock for "${product.name}": requested ${reqItem.quantity} ${product.unit}, available ${product.currentStock} ${product.unit}`,
+            `Insufficient stock for "${product.name}": requested ${reqItem.quantity} ${product.unit}, available ${latest.currentStock} ${product.unit}`,
             'INSUFFICIENT_STOCK',
             {
               productId: String(product._id),
               productName: product.name,
               unit: product.unit,
               requestedQuantity: reqItem.quantity,
-              availableQuantity: product.currentStock,
+              availableQuantity: latest.currentStock,
             }
           );
         }
@@ -295,7 +329,7 @@ export async function createBill(payload, user = null, options = {}) {
         });
       }
 
-      const financials = calculateBillAmounts(pricedItems);
+      const financials = calculateBillAmounts(pricedItems, input.offerPercent);
       const grandTotalPaise = toPaise(financials.grandTotal);
 
       // Build authoritative payment record
@@ -351,6 +385,9 @@ export async function createBill(payload, user = null, options = {}) {
         },
         items: financials.items,
         subtotal: financials.subtotal,
+        offerPercent: financials.offerPercent,
+        offerAmount: financials.offerAmount,
+        taxableSubtotal: financials.taxableSubtotal,
         gstRate: financials.gstRate,
         gstAmount: financials.gstAmount,
         grandTotal: financials.grandTotal,

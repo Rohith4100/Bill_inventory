@@ -11,6 +11,16 @@ const cached = globalThis.__mongooseCache || {
 };
 globalThis.__mongooseCache = cached;
 
+function resolveDbName(uri) {
+  try {
+    const parsed = new URL(uri);
+    const pathname = parsed.pathname.replace(/^\/+/, '');
+    return pathname || process.env.MONGODB_DB_NAME || 'hardwarehub';
+  } catch {
+    return process.env.MONGODB_DB_NAME || 'hardwarehub';
+  }
+}
+
 export async function initializeDatabase() {
   if (cached.initialized) return;
 
@@ -44,6 +54,7 @@ export async function connectDB(uri = process.env.MONGODB_URI) {
   if (!cached.promise) {
     cached.promise = mongoose
       .connect(uri, {
+        dbName: resolveDbName(uri),
         bufferCommands: false,
         maxPoolSize: 10,
       })

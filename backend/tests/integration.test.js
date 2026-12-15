@@ -309,4 +309,122 @@ describe('HardwareHub Auth, Billing, Payments & Reporting Integration Tests', ()
       },
     ]);
   });
+
+  it('prevents duplicate active products, soft deletes, restores, blocks billing deleted products, and preserves historical returns', async () => {
+    const { agent: c1Agent, user: c1 } = await loginAs('counter1', 'Counter1@123');
+    const { agent: c2Agent } = await loginAs('counter2', 'Counter2@123');
+
+    const created = await c1Agent.post('/api/products').send({
+      name: '  Claw   Hammer 500g ',
+      description: 'Forged steel head',
+      category: 'Hand Tools',
+      unit: 'piece',
+      sellingPrice: 300,
+      currentStock: 10,
+    });
+    expect(created.status).toBe(201);
+    const productId = created.body.data._id;
+
+    // Duplicate normalized name + category + unit rejected
+    const dup = await c2Agent.post('/api/products').send({
+      name: 'claw hammer 500g',
+      category: 'Hand Tools',
+      unit: 'piece',
+      sellingPrice: 350,
+      currentStock: 5,
+    });
+    expect(dup.status).toBe(409);
+    expect(dup.body.error.code).toBe('DUPLICATE_PRODUCT');
+
+    // Create a bill before deletion
+    const billRes = await c1Agent.post('/api/bills').send({
+      requestId: 'req-before-del',
+      items: [{ productId, quantity: 2 }],
+      payment: { method: 'CASH', amountReceived: 1000 },
+    });
+    expect(billRes.status).toBe(201);
+    const billId = billRes.body.data._id;
+
+    // Soft delete on Counter 1
+    const delRes = await c1Agent.delete(`/api/products/${productId}`);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.data.isActive).toBe(false);
+    expect(delRes.body.data.deletedAt).toBeTruthy();
+    expect(delRes.body.data.deletedBy._id).toBe(c1.userId);
+
+    // Excluded from active list & summary, included in status=deleted
+    const activeList = await c2Agent.get('/api/products');
+    expect(activeList.body.data).toHaveLength(0);
+    expect(activeList.body.summary.totalProducts).toBe(0);
+    expect(activeList.body.summary.deletedProducts).toBe(1);
+
+    const deletedList = await c2Agent.get('/api/products').query({ status: 'deleted' });
+    expect(deletedList.body.data).toHaveLength(1);
+    expect(deletedList.body.data[0].deletedBy.displayName).toBe('Counter 1 Employee');
+
+    // Counter 2 attempting to bill deleted product gets 409 PRODUCT_INACTIVE without consuming bill number
+    const blockedBill = await c2Agent.post('/api/bills').send({
+      requestId: 'req-blocked-del',
+      items: [{ productId, quantity: 1 }],
+      payment: { method: 'CASH', amountReceived: 500 },
+    });
+    expect(blockedBill.status).toBe(409);
+    expect(blockedBill.body.error.code).toBe('PRODUCT_INACTIVE');
+    expect(blockedBill.body.error.message).toContain(
+      'This product is no longer available. Please remove it from the bill.'
+    );
+
+    // Return historical bill containing deleted product -> restores stock without reactivating product
+    const retRes = await c2Agent
+      .patch(`/api/bills/${billId}/return`)
+      .send({ refundConfirmed: true });
+    expect(retRes.status).toBe(200);
+    const retained = await Product.findById(productId).lean();
+    expect(retained.currentStock).toBe(10);
+    expect(retained.isActive).toBe(false);
+
+    // Restore deleted product
+    const restRes = await c2Agent.patch(`/api/products/${productId}/restore`);
+    expect(restRes.status).toBe(200);
+    expect(restRes.body.data.isActive).toBe(true);
+    expect(restRes.body.data.deletedAt).toBeNull();
+    expect(restRes.body.data.currentStock).toBe(10);
+  });
+
+  it('applies optional bill offer percentage before GST and rejects invalid offer percentages', async () => {
+    const { agent } = await loginAs('counter1', 'Counter1@123');
+
+    const p = await Product.create({
+      name: 'Electric Drill',
+      category: 'Power Tools',
+      unit: 'piece',
+      sellingPrice: 1000,
+      currentStock: 10,
+    });
+
+    // Invalid offer > 100
+    const badOffer = await agent.post('/api/bills').send({
+      requestId: 'req-offer-bad',
+      offerPercent: 120,
+      items: [{ productId: p._id, quantity: 1 }],
+      payment: { method: 'CASH', amountReceived: 1200 },
+    });
+    expect(badOffer.status).toBe(400);
+
+    // 10% offer on 1000 -> taxableSubtotal = 900 -> 18% GST = 162 -> grandTotal = 1062
+    const goodOffer = await agent.post('/api/bills').send({
+      requestId: 'req-offer-good',
+      offerPercent: 10,
+      items: [{ productId: p._id, quantity: 1 }],
+      payment: { method: 'CASH', amountReceived: 1100 },
+    });
+    expect(goodOffer.status).toBe(201);
+    expect(goodOffer.body.data.subtotal).toBe(1000);
+    expect(goodOffer.body.data.offerPercent).toBe(10);
+    expect(goodOffer.body.data.offerAmount).toBe(100);
+    expect(goodOffer.body.data.taxableSubtotal).toBe(900);
+    expect(goodOffer.body.data.gstAmount).toBe(162);
+    expect(goodOffer.body.data.grandTotal).toBe(1062);
+    expect(goodOffer.body.data.payment.changeReturned).toBe(38);
+  });
 });

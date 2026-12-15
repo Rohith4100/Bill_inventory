@@ -170,6 +170,20 @@ export default function PrintableReceipt({ bill }) {
             <span className="text-slate-600">Subtotal (Excl. GST)</span>
             <span className="font-medium">{formatINR(bill.subtotal)}</span>
           </div>
+          {Number(bill.offerPercent) > 0 && Number(bill.offerAmount) > 0 && (
+            <>
+              <div className="flex justify-between text-emerald-700">
+                <span>Offer ({bill.offerPercent}%)</span>
+                <span className="font-medium">-{formatINR(bill.offerAmount)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Taxable Subtotal</span>
+                <span className="font-medium">
+                  {formatINR(bill.taxableSubtotal ?? bill.subtotal - bill.offerAmount)}
+                </span>
+              </div>
+            </>
+          )}
           <div className="flex justify-between">
             <span className="text-slate-600">GST ({bill.gstRate ?? 18}%)</span>
             <span className="font-medium">{formatINR(bill.gstAmount)}</span>

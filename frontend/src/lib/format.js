@@ -123,7 +123,7 @@ export function getStockStatus(stock) {
   return { key: 'in_stock', label: 'In Stock', variant: 'success' };
 }
 
-export function calculateCartTotals(cartItems) {
+export function calculateCartTotals(cartItems, offerPercent = 0) {
   let subtotalPaise = 0;
 
   const lines = cartItems.map((item) => {
@@ -137,12 +137,20 @@ export function calculateCartTotals(cartItems) {
     };
   });
 
-  const gstAmountPaise = Math.round((subtotalPaise * 18) / 100);
-  const grandTotalPaise = subtotalPaise + gstAmountPaise;
+  const clampedOffer = Math.max(0, Math.min(100, Number(offerPercent) || 0));
+  const normalizedOffer = Math.round(clampedOffer * 100) / 100;
+  const offerAmountPaise =
+    normalizedOffer > 0 ? Math.round((subtotalPaise * normalizedOffer) / 100) : 0;
+  const taxableSubtotalPaise = Math.max(0, subtotalPaise - offerAmountPaise);
+  const gstAmountPaise = Math.round((taxableSubtotalPaise * 18) / 100);
+  const grandTotalPaise = taxableSubtotalPaise + gstAmountPaise;
 
   return {
     lines,
     subtotal: subtotalPaise / 100,
+    offerPercent: normalizedOffer,
+    offerAmount: offerAmountPaise / 100,
+    taxableSubtotal: taxableSubtotalPaise / 100,
     gstAmount: gstAmountPaise / 100,
     grandTotal: grandTotalPaise / 100,
   };

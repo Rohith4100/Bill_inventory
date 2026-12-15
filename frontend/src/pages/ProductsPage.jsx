@@ -9,7 +9,9 @@ import {
   PackagePlus,
   PackageX,
   Plus,
+  RotateCcw,
   Search,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -30,6 +32,7 @@ import {
   ALLOWED_UNITS,
   DEFAULT_PRODUCT_IMAGE,
   PRODUCT_CATEGORIES,
+  formatDateTimeIST,
   formatINR,
   formatStock,
   getStockStatus,
@@ -37,9 +40,10 @@ import {
 } from '../lib/format';
 
 const FILTERS = [
-  { key: 'all', label: 'All Products' },
+  { key: 'all', label: 'Active Products' },
   { key: 'low_stock', label: 'Low Stock' },
   { key: 'out_of_stock', label: 'Out of Stock' },
+  { key: 'deleted', label: 'Deleted Products' },
 ];
 
 export default function ProductsPage() {
@@ -49,6 +53,7 @@ export default function ProductsPage() {
     inStock: 0,
     lowStock: 0,
     outOfStock: 0,
+    deletedProducts: 0,
   });
   const [pagination, setPagination] = useState({
     page: 1,
@@ -66,9 +71,11 @@ export default function ProductsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const [addOpen, setAddOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const [editProduct, setEditProduct] = useState(null);
   const [restockProduct, setRestockProduct] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [restoreTarget, setRestoreTarget] = useState(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -82,10 +89,11 @@ export default function ProductsPage() {
     setLoading(true);
     setError(null);
     try {
+      const isDeleted = stockFilter === 'deleted';
       const res = await api.get('/products', {
         params: {
           search: debouncedSearch,
-          stockStatus: stockFilter,
+          ...(isDeleted ? { status: 'deleted' } : { stockStatus: stockFilter }),
           category: categoryFilter,
           page,
           limit: 12,
@@ -110,6 +118,8 @@ export default function ProductsPage() {
     setPage(1);
   };
 
+  const isDeletedTab = stockFilter === 'deleted';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -119,9 +129,9 @@ export default function ProductsPage() {
             Manage hardware shop catalog, categories, images, prices, and stock levels
           </p>
         </div>
-        <Button variant="primary" onClick={() => setAddOpen(true)}>
+        <Button variant="primary" onClick={() => setCreateOpen(true)}>
           <Plus className="h-4 w-4" />
-          Add Product
+          Create Product
         </Button>
       </div>
 
@@ -173,13 +183,26 @@ export default function ProductsPage() {
                 key={f.key}
                 type="button"
                 onClick={() => handleFilterChange(f.key)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   stockFilter === f.key
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? f.key === 'deleted'
+                      ? 'bg-red-600 text-white shadow-sm'
+                      : 'bg-blue-600 text-white shadow-sm'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {f.label}
+                <span>{f.label}</span>
+                {f.key === 'deleted' && summary.deletedProducts > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                      stockFilter === 'deleted'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-red-100 text-red-700'
+                    }`}
+                  >
+                    {summary.deletedProducts}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -226,35 +249,40 @@ export default function ProductsPage() {
           </div>
         ) : products.length === 0 ? (
           <EmptyState
-            icon={Package}
-            title="No products match your filter"
-            description="Try adjusting your search, category, or stock filter, or add a new product."
+            icon={isDeletedTab ? Trash2 : Package}
+            title={isDeletedTab ? 'No deleted products' : 'No products match your filter'}
+            description={
+              isDeletedTab
+                ? 'Products deleted from active inventory will appear here and can be restored anytime.'
+                : 'Try adjusting your search, category, or stock filter, or create a new product.'
+            }
             action={
-              <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
-                <Plus className="h-4 w-4" />
-                Add Product
-              </Button>
+              !isDeletedTab && (
+                <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-4 w-4" />
+                  Create Product
+                </Button>
+              )
             }
           />
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
-                  <tr>
-                    <th className="px-5 py-3">Product</th>
-                    <th className="px-5 py-3">Category</th>
-                    <th className="px-5 py-3">Unit</th>
-                    <th className="px-5 py-3 text-right">Selling Price</th>
-                    <th className="px-5 py-3 text-right">Available Stock</th>
-                    <th className="px-5 py-3">Status</th>
-                    <th className="px-5 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {products.map((product) => {
-                    const status = getStockStatus(product.currentStock);
-                    return (
+              {isDeletedTab ? (
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-5 py-3">Product</th>
+                      <th className="px-5 py-3">Category</th>
+                      <th className="px-5 py-3 text-right">Selling Price</th>
+                      <th className="px-5 py-3 text-right">Remaining Stock</th>
+                      <th className="px-5 py-3">Deleted At</th>
+                      <th className="px-5 py-3">Deleted By</th>
+                      <th className="px-5 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {products.map((product) => (
                       <tr key={product._id} className="hover:bg-slate-50/80">
                         <td className="px-5 py-3">
                           <div className="flex items-center gap-3">
@@ -264,49 +292,136 @@ export default function ProductsPage() {
                               onError={(e) => {
                                 e.currentTarget.src = DEFAULT_PRODUCT_IMAGE;
                               }}
-                              className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+                              className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5 grayscale"
                             />
-                            <span className="font-medium text-slate-900">{product.name}</span>
+                            <div>
+                              <div className="font-medium text-slate-900">{product.name}</div>
+                              <div className="text-xs text-slate-500">Unit: {product.unit}</div>
+                            </div>
                           </div>
                         </td>
                         <td className="px-5 py-3 whitespace-nowrap">
-                          <Badge variant="info">{product.category || 'Hand Tools'}</Badge>
+                          <Badge variant="neutral">{product.category || 'Hand Tools'}</Badge>
                         </td>
-                        <td className="px-5 py-3 text-slate-600">{product.unit}</td>
                         <td className="px-5 py-3 text-right font-medium text-slate-900 whitespace-nowrap">
                           {formatINR(product.sellingPrice)}
                         </td>
                         <td className="px-5 py-3 text-right font-medium text-slate-700 whitespace-nowrap">
                           {formatStock(product.currentStock, product.unit)}
                         </td>
-                        <td className="px-5 py-3 whitespace-nowrap">
-                          <Badge variant={status.variant}>{status.label}</Badge>
+                        <td className="px-5 py-3 text-xs text-slate-600 whitespace-nowrap">
+                          {formatDateTimeIST(product.deletedAt)}
+                        </td>
+                        <td className="px-5 py-3 text-xs text-slate-700 whitespace-nowrap">
+                          {product.deletedBy ? (
+                            <div>
+                              <div className="font-medium">{product.deletedBy.displayName}</div>
+                              <div className="text-slate-500">{product.deletedBy.counterName}</div>
+                            </div>
+                          ) : (
+                            'Not Recorded'
+                          )}
                         </td>
                         <td className="px-5 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => setEditProduct(product)}
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              Edit
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={() => setRestockProduct(product)}
-                            >
-                              <PackagePlus className="h-3.5 w-3.5" />
-                              Restock
-                            </Button>
-                          </div>
+                          <Button
+                            size="sm"
+                            variant="success"
+                            onClick={() => setRestoreTarget(product)}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Restore
+                          </Button>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-5 py-3">Product</th>
+                      <th className="px-5 py-3">Category</th>
+                      <th className="px-5 py-3">Unit</th>
+                      <th className="px-5 py-3 text-right">Selling Price</th>
+                      <th className="px-5 py-3 text-right">Available Stock</th>
+                      <th className="px-5 py-3">Status</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {products.map((product) => {
+                      const status = getStockStatus(product.currentStock);
+                      return (
+                        <tr key={product._id} className="hover:bg-slate-50/80">
+                          <td className="px-5 py-3">
+                            <div className="flex items-center gap-3">
+                              <img
+                                src={product.imageUrl || DEFAULT_PRODUCT_IMAGE}
+                                alt={product.name}
+                                onError={(e) => {
+                                  e.currentTarget.src = DEFAULT_PRODUCT_IMAGE;
+                                }}
+                                className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+                              />
+                              <div>
+                                <div className="font-medium text-slate-900">{product.name}</div>
+                                {product.description && (
+                                  <div className="line-clamp-1 max-w-xs text-xs text-slate-500">
+                                    {product.description}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3 whitespace-nowrap">
+                            <Badge variant="info">{product.category || 'Hand Tools'}</Badge>
+                          </td>
+                          <td className="px-5 py-3 text-slate-600">{product.unit}</td>
+                          <td className="px-5 py-3 text-right font-medium text-slate-900 whitespace-nowrap">
+                            {formatINR(product.sellingPrice)}
+                          </td>
+                          <td className="px-5 py-3 text-right font-medium text-slate-700 whitespace-nowrap">
+                            {formatStock(product.currentStock, product.unit)}
+                          </td>
+                          <td className="px-5 py-3 whitespace-nowrap">
+                            <Badge variant={status.variant}>{status.label}</Badge>
+                          </td>
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => setEditProduct(product)}
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                Edit
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => setRestockProduct(product)}
+                              >
+                                <PackagePlus className="h-3.5 w-3.5" />
+                                Restock
+                              </Button>
+                              <button
+                                type="button"
+                                title="Delete Product"
+                                aria-label={`Delete ${product.name}`}
+                                onClick={() => setDeleteTarget(product)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 hover:text-red-700 transition-colors"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
 
             <div className="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-xs text-slate-600">
@@ -340,11 +455,11 @@ export default function ProductsPage() {
         )}
       </Card>
 
-      <AddProductModal
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
+      <CreateProductModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
         onSuccess={() => {
-          setAddOpen(false);
+          setCreateOpen(false);
           fetchProducts();
         }}
       />
@@ -363,6 +478,24 @@ export default function ProductsPage() {
         onClose={() => setRestockProduct(null)}
         onSuccess={() => {
           setRestockProduct(null);
+          fetchProducts();
+        }}
+      />
+
+      <DeleteProductModal
+        product={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onSuccess={() => {
+          setDeleteTarget(null);
+          fetchProducts();
+        }}
+      />
+
+      <RestoreProductModal
+        product={restoreTarget}
+        onClose={() => setRestoreTarget(null)}
+        onSuccess={() => {
+          setRestoreTarget(null);
           fetchProducts();
         }}
       />
@@ -395,22 +528,25 @@ function InventorySummaryCard({ label, value, icon: Icon, tone }) {
 
 function ImageField({ imageUrl, onChange }) {
   const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [previewError, setPreviewError] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState('');
 
   useEffect(() => {
     setPreviewError(false);
   }, [imageUrl]);
 
-  const handleFileUpload = async (e) => {
-    const file = e.target.files?.[0];
+  const processFile = async (file) => {
     if (!file) return;
+    setUploadNotice('');
 
-    if (!file.type.startsWith('image/')) {
-      toast.error('Please select a valid image file (PNG, JPG, WebP)');
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      toast.error('Only JPG, PNG, and WebP images are supported');
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      toast.error('Image file must be under 5 MB');
+      toast.error('Image file must be 5 MB or smaller');
       return;
     }
 
@@ -423,34 +559,47 @@ function ImageField({ imageUrl, onChange }) {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       onChange(res.data.data.imageUrl);
-      toast.success('Image uploaded to cloud storage');
+      toast.success('Image uploaded to Cloudinary');
     } catch (err) {
-      toast.error(getApiError(err).message);
+      const apiErr = getApiError(err);
+      if (apiErr.code === 'UPLOAD_NOT_CONFIGURED') {
+        setUploadNotice(apiErr.message);
+        toast.info('Cloudinary not configured — use an image URL or local asset path below.');
+      } else {
+        toast.error(apiErr.message);
+      }
     } finally {
       setUploading(false);
-      e.target.value = '';
     }
   };
 
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) processFile(file);
+  };
+
   return (
-    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
       <div className="flex items-center justify-between">
-        <label className="text-xs font-medium text-slate-700">Product Image</label>
-        <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100">
-          <Upload className="h-3 w-3" />
-          {uploading ? 'Uploading...' : 'Upload Image'}
-          <input
-            type="file"
-            accept="image/*"
-            onChange={handleFileUpload}
-            disabled={uploading}
-            className="hidden"
-          />
-        </label>
+        <label className="text-xs font-semibold text-slate-700">Product Image</label>
+        <span className="text-[11px] text-slate-500">JPG, PNG, WebP (Max 5 MB)</span>
       </div>
 
-      <div className="flex items-center gap-3">
-        <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white">
+      {/* Drag and drop zone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+        className={`flex items-center gap-3 rounded-lg border-2 border-dashed p-3 transition-colors ${
+          dragging ? 'border-blue-500 bg-blue-50/70' : 'border-slate-300 bg-white'
+        }`}
+      >
+        <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
           {previewError ? (
             <ImageIcon className="h-6 w-6 text-slate-300" />
           ) : (
@@ -462,30 +611,60 @@ function ImageField({ imageUrl, onChange }) {
             />
           )}
         </div>
-        <div className="flex-1 space-y-1">
-          <Input
-            value={imageUrl}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder="/images/products/... or https://..."
-          />
-          <p className="text-[11px] text-slate-500">
-            Enter a valid image URL or local asset path. File upload requires Cloudinary config.
+
+        <div className="flex-1 text-xs">
+          <p className="font-medium text-slate-700">
+            {uploading ? 'Uploading image...' : 'Drag & drop an image here, or'}
           </p>
+          <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
+            <Upload className="h-3.5 w-3.5" />
+            Browse Files
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) processFile(file);
+                e.target.value = '';
+              }}
+              disabled={uploading}
+              className="hidden"
+            />
+          </label>
         </div>
+      </div>
+
+      {uploadNotice && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+          {uploadNotice}
+        </div>
+      )}
+
+      <div>
+        <Input
+          value={imageUrl}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="/images/products/... or https://..."
+        />
+        <p className="mt-1 text-[11px] text-slate-500">
+          Leave default for fallback placeholder, or enter an image URL / local asset path.
+        </p>
       </div>
     </div>
   );
 }
 
-function AddProductModal({ open, onClose, onSuccess }) {
+function CreateProductModal({ open, onClose, onSuccess }) {
   const [name, setName] = useState('');
   const [category, setCategory] = useState(PRODUCT_CATEGORIES[0]);
   const [imageUrl, setImageUrl] = useState(DEFAULT_PRODUCT_IMAGE);
   const [unit, setUnit] = useState('piece');
   const [sellingPrice, setSellingPrice] = useState('');
   const [currentStock, setCurrentStock] = useState('');
+  const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [serverError, setServerError] = useState('');
 
   useEffect(() => {
     if (open) {
@@ -495,60 +674,69 @@ function AddProductModal({ open, onClose, onSuccess }) {
       setUnit('piece');
       setSellingPrice('');
       setCurrentStock('');
-      setFormError('');
+      setDescription('');
+      setFieldErrors({});
+      setServerError('');
     }
   }, [open]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setFormError('');
+  const validate = () => {
+    const errs = {};
+    if (!name.trim()) errs.name = 'Product name is required';
+    if (!PRODUCT_CATEGORIES.includes(category)) errs.category = 'Select a valid category';
+    if (!ALLOWED_UNITS.includes(unit)) errs.unit = 'Select a valid unit';
 
-    if (!name.trim()) {
-      setFormError('Product name is required.');
-      return;
-    }
     const price = Number(sellingPrice);
     if (sellingPrice === '' || !Number.isFinite(price) || price < 0) {
-      setFormError('Selling price must be a valid non-negative number.');
-      return;
+      errs.sellingPrice = 'Enter a valid non-negative selling price';
     }
+
     const stock = Number(currentStock);
     if (currentStock === '' || !Number.isFinite(stock) || stock < 0) {
-      setFormError('Initial stock must be a valid non-negative number.');
-      return;
+      errs.currentStock = 'Enter a valid non-negative initial stock';
+    } else if (isCountUnit(unit) && !Number.isInteger(stock)) {
+      errs.currentStock = `Stock must be a whole number for unit "${unit}"`;
     }
-    if (isCountUnit(unit) && !Number.isInteger(stock)) {
-      setFormError(`Initial stock must be a whole number for unit "${unit}".`);
-      return;
-    }
+
+    setFieldErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setServerError('');
+    if (!validate()) return;
 
     setSubmitting(true);
     try {
       await api.post('/products', {
         name: name.trim(),
+        description: description.trim(),
         category,
         imageUrl: imageUrl.trim() || DEFAULT_PRODUCT_IMAGE,
         unit,
-        sellingPrice: price,
-        currentStock: stock,
+        sellingPrice: Number(sellingPrice),
+        currentStock: Number(currentStock),
       });
-      toast.success('Product added successfully');
+      toast.success('Product created successfully');
       onSuccess();
     } catch (err) {
-      setFormError(getApiError(err).message);
+      setServerError(getApiError(err).message);
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Add New Product" maxWidth="max-w-lg">
+    <Modal open={open} onClose={onClose} title="Create New Product" maxWidth="max-w-lg">
       <form onSubmit={handleSubmit} className="space-y-4">
-        {formError && (
+        {serverError && (
           <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            {formError}
+            {serverError}
           </div>
         )}
+
+        <ImageField imageUrl={imageUrl} onChange={setImageUrl} />
 
         <div>
           <label className="mb-1 block text-xs font-medium text-slate-700">Product Name *</label>
@@ -556,8 +744,10 @@ function AddProductModal({ open, onClose, onSuccess }) {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Claw Hammer 500g"
-            required
           />
+          {fieldErrors.name && (
+            <p className="mt-1 text-xs text-red-600">{fieldErrors.name}</p>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -570,6 +760,9 @@ function AddProductModal({ open, onClose, onSuccess }) {
                 </option>
               ))}
             </Select>
+            {fieldErrors.category && (
+              <p className="mt-1 text-xs text-red-600">{fieldErrors.category}</p>
+            )}
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">Unit *</label>
@@ -580,6 +773,9 @@ function AddProductModal({ open, onClose, onSuccess }) {
                 </option>
               ))}
             </Select>
+            {fieldErrors.unit && (
+              <p className="mt-1 text-xs text-red-600">{fieldErrors.unit}</p>
+            )}
           </div>
         </div>
 
@@ -595,8 +791,10 @@ function AddProductModal({ open, onClose, onSuccess }) {
               value={sellingPrice}
               onChange={(e) => setSellingPrice(e.target.value)}
               placeholder="0.00"
-              required
             />
+            {fieldErrors.sellingPrice && (
+              <p className="mt-1 text-xs text-red-600">{fieldErrors.sellingPrice}</p>
+            )}
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -609,19 +807,32 @@ function AddProductModal({ open, onClose, onSuccess }) {
               value={currentStock}
               onChange={(e) => setCurrentStock(e.target.value)}
               placeholder="0"
-              required
             />
+            {fieldErrors.currentStock && (
+              <p className="mt-1 text-xs text-red-600">{fieldErrors.currentStock}</p>
+            )}
           </div>
         </div>
 
-        <ImageField imageUrl={imageUrl} onChange={setImageUrl} />
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-700">
+            Description (Optional)
+          </label>
+          <textarea
+            rows={2}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Optional size, brand, or specification notes..."
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+          />
+        </div>
 
         <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>
           <Button type="submit" variant="primary" disabled={submitting}>
-            {submitting ? 'Adding...' : 'Add Product'}
+            {submitting ? 'Creating...' : 'Create Product'}
           </Button>
         </div>
       </form>
@@ -631,6 +842,7 @@ function AddProductModal({ open, onClose, onSuccess }) {
 
 function EditProductModal({ product, onClose, onSuccess }) {
   const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
   const [category, setCategory] = useState(PRODUCT_CATEGORIES[0]);
   const [imageUrl, setImageUrl] = useState(DEFAULT_PRODUCT_IMAGE);
   const [sellingPrice, setSellingPrice] = useState('');
@@ -640,6 +852,7 @@ function EditProductModal({ product, onClose, onSuccess }) {
   useEffect(() => {
     if (product) {
       setName(product.name);
+      setDescription(product.description || '');
       setCategory(product.category || PRODUCT_CATEGORIES[0]);
       setImageUrl(product.imageUrl || DEFAULT_PRODUCT_IMAGE);
       setSellingPrice(String(product.sellingPrice));
@@ -667,6 +880,7 @@ function EditProductModal({ product, onClose, onSuccess }) {
     try {
       await api.patch(`/products/${product._id}`, {
         name: name.trim(),
+        description: description.trim(),
         category,
         imageUrl: imageUrl.trim() || DEFAULT_PRODUCT_IMAGE,
         sellingPrice: price,
@@ -694,6 +908,8 @@ function EditProductModal({ product, onClose, onSuccess }) {
             {formError}
           </div>
         )}
+
+        <ImageField imageUrl={imageUrl} onChange={setImageUrl} />
 
         <div>
           <label className="mb-1 block text-xs font-medium text-slate-700">Product Name *</label>
@@ -726,7 +942,17 @@ function EditProductModal({ product, onClose, onSuccess }) {
           </div>
         </div>
 
-        <ImageField imageUrl={imageUrl} onChange={setImageUrl} />
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-700">
+            Description (Optional)
+          </label>
+          <textarea
+            rows={2}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+          />
+        </div>
 
         <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
@@ -841,6 +1067,146 @@ function RestockModal({ product, onClose, onSuccess }) {
           </Button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+function DeleteProductModal({ product, onClose, onSuccess }) {
+  const [submitting, setSubmitting] = useState(false);
+
+  if (!product) return null;
+
+  const handleDelete = async () => {
+    setSubmitting(true);
+    try {
+      await api.delete(`/products/${product._id}`);
+      toast.success(`"${product.name}" moved to Deleted Products`);
+      onSuccess();
+    } catch (err) {
+      toast.error(getApiError(err).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(product)}
+      onClose={onClose}
+      title="Delete Product"
+      maxWidth="max-w-md"
+    >
+      <div className="space-y-4">
+        <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+          <img
+            src={product.imageUrl || DEFAULT_PRODUCT_IMAGE}
+            alt={product.name}
+            onError={(e) => {
+              e.currentTarget.src = DEFAULT_PRODUCT_IMAGE;
+            }}
+            className="h-14 w-14 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-1"
+          />
+          <div className="min-w-0 flex-1 text-xs">
+            <div className="text-sm font-semibold text-slate-900 truncate">{product.name}</div>
+            <div className="mt-0.5 text-slate-500">
+              {product.category} &middot; {formatINR(product.sellingPrice)} / {product.unit}
+            </div>
+            <div className="mt-1 font-semibold text-slate-800">
+              Current Stock: {formatStock(product.currentStock, product.unit)}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          <div className="space-y-1">
+            {product.currentStock > 0 && (
+              <p className="font-bold">
+                Warning: This product still has {formatStock(product.currentStock, product.unit)}{' '}
+                in stock!
+              </p>
+            )}
+            <p>
+              Deleting this product will remove it from active inventory and the billing
+              catalogue. Historical bills will remain intact, and you can restore the product later
+              from the Deleted Products tab.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>
+            Cancel
+          </Button>
+          <Button variant="danger" onClick={handleDelete} disabled={submitting}>
+            {submitting ? 'Deleting...' : 'Delete Product'}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function RestoreProductModal({ product, onClose, onSuccess }) {
+  const [submitting, setSubmitting] = useState(false);
+
+  if (!product) return null;
+
+  const handleRestore = async () => {
+    setSubmitting(true);
+    try {
+      await api.patch(`/products/${product._id}/restore`);
+      toast.success(`"${product.name}" restored to active inventory`);
+      onSuccess();
+    } catch (err) {
+      toast.error(getApiError(err).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(product)}
+      onClose={onClose}
+      title="Restore Product"
+      maxWidth="max-w-md"
+    >
+      <div className="space-y-4">
+        <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+          <img
+            src={product.imageUrl || DEFAULT_PRODUCT_IMAGE}
+            alt={product.name}
+            onError={(e) => {
+              e.currentTarget.src = DEFAULT_PRODUCT_IMAGE;
+            }}
+            className="h-14 w-14 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-1"
+          />
+          <div className="min-w-0 flex-1 text-xs">
+            <div className="text-sm font-semibold text-slate-900 truncate">{product.name}</div>
+            <div className="mt-0.5 text-slate-500">
+              {product.category} &middot; {formatINR(product.sellingPrice)} / {product.unit}
+            </div>
+            <div className="mt-1 font-semibold text-emerald-700">
+              Preserved Stock: {formatStock(product.currentStock, product.unit)}
+            </div>
+          </div>
+        </div>
+
+        <p className="text-sm text-slate-600">
+          Restoring this product will make it active again in inventory and available for billing at
+          both counters with its preserved stock and price.
+        </p>
+
+        <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>
+            Cancel
+          </Button>
+          <Button variant="success" onClick={handleRestore} disabled={submitting}>
+            {submitting ? 'Restoring...' : 'Restore Product'}
+          </Button>
+        </div>
+      </div>
     </Modal>
   );
 }

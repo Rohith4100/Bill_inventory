@@ -187,34 +187,60 @@ export function createInvoicePdfDoc(bill) {
   // Right: Totals Summary Box
   const totalsX = margin + boxWidth + 6;
   const totalsWidth = contentWidth - boxWidth - 6;
+  const hasOffer = Number(bill.offerPercent) > 0 && Number(bill.offerAmount) > 0;
+  const totalsBoxHeight = hasOffer ? 41 : 30;
 
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(totalsX, finalY, totalsWidth, 30, 2, 2, 'FD');
+  doc.roundedRect(totalsX, finalY, totalsWidth, totalsBoxHeight, 2, 2, 'FD');
 
+  let ty = finalY + 7;
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
-  doc.text('Subtotal (Excl. GST):', totalsX + 4, finalY + 7);
+  doc.text('Subtotal (Excl. GST):', totalsX + 4, ty);
   doc.setTextColor(15, 23, 42);
-  doc.text(formatRs(bill.subtotal), totalsX + totalsWidth - 4, finalY + 7, { align: 'right' });
+  doc.text(formatRs(bill.subtotal), totalsX + totalsWidth - 4, ty, { align: 'right' });
 
+  if (hasOffer) {
+    ty += 6;
+    doc.setTextColor(5, 150, 105);
+    doc.text(`Offer (${bill.offerPercent}%):`, totalsX + 4, ty);
+    doc.text(`-${formatRs(bill.offerAmount)}`, totalsX + totalsWidth - 4, ty, {
+      align: 'right',
+    });
+
+    ty += 6;
+    doc.setTextColor(71, 85, 105);
+    doc.text('Taxable Subtotal:', totalsX + 4, ty);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      formatRs(bill.taxableSubtotal ?? bill.subtotal - bill.offerAmount),
+      totalsX + totalsWidth - 4,
+      ty,
+      { align: 'right' }
+    );
+  }
+
+  ty += 6.5;
   doc.setTextColor(71, 85, 105);
-  doc.text(`GST (${bill.gstRate ?? 18}%):`, totalsX + 4, finalY + 13.5);
+  doc.text(`GST (${bill.gstRate ?? 18}%):`, totalsX + 4, ty);
   doc.setTextColor(15, 23, 42);
-  doc.text(formatRs(bill.gstAmount), totalsX + totalsWidth - 4, finalY + 13.5, { align: 'right' });
+  doc.text(formatRs(bill.gstAmount), totalsX + totalsWidth - 4, ty, { align: 'right' });
 
+  ty += 3.5;
   doc.setDrawColor(203, 213, 225);
-  doc.line(totalsX + 4, finalY + 17, totalsX + totalsWidth - 4, finalY + 17);
+  doc.line(totalsX + 4, ty, totalsX + totalsWidth - 4, ty);
 
+  ty += 7.5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('Grand Total:', totalsX + 4, finalY + 24.5);
+  doc.text('Grand Total:', totalsX + 4, ty);
   doc.setTextColor(37, 99, 235);
-  doc.text(formatRs(bill.grandTotal), totalsX + totalsWidth - 4, finalY + 24.5, {
+  doc.text(formatRs(bill.grandTotal), totalsX + totalsWidth - 4, ty, {
     align: 'right',
   });
 
-  let afterBoxesY = finalY + Math.max(paymentBoxHeight, 30) + 6;
+  let afterBoxesY = finalY + Math.max(paymentBoxHeight, totalsBoxHeight) + 6;
 
   // Return notice if RETURNED
   if (bill.status === 'RETURNED') {

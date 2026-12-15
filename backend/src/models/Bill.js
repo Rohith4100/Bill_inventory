@@ -144,6 +144,21 @@ const billSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    offerPercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+    offerAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    taxableSubtotal: {
+      type: Number,
+      min: 0,
+    },
     gstRate: {
       type: Number,
       required: true,

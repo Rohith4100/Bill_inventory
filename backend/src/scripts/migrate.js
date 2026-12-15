@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { connectDB } from '../config/db.js';
 import { Product } from '../models/Product.js';
 import { DEFAULT_PRODUCT_IMAGE } from '../utils/constants.js';
+import { buildNormalizedProductKey } from '../utils/money.js';
 import { CATALOGUE_SEED_PRODUCTS } from './catalogueData.js';
 import { seedDemoUsers } from './seedUsers.js';
 
@@ -10,8 +11,9 @@ dotenv.config();
 
 /**
  * Safe migration script for existing MongoDB databases:
- * - Preserves all existing product stock and prices.
- * - Populates missing `category` and `imageUrl` on existing products.
+ * - Preserves all existing product stock, prices, and images.
+ * - Sets isActive: true only where missing, plus deletedAt: null, deletedBy: null, description, normalizedKey.
+ * - Populates missing category and imageUrl on existing products.
  * - Seeds demo counter users only if they do not already exist.
  */
 async function migrate() {
@@ -28,15 +30,28 @@ async function migrate() {
     const matched = catalogueMap.get(prod.name.toLowerCase());
     const updates = {};
 
+    const resolvedCategory = prod.category || matched?.category || 'Hand Tools';
     if (!prod.category) {
-      updates.category = matched?.category || 'Hand Tools';
+      updates.category = resolvedCategory;
     }
-    if (!prod.imageUrl || prod.imageUrl === DEFAULT_PRODUCT_IMAGE) {
-      if (matched?.imageUrl) {
-        updates.imageUrl = matched.imageUrl;
-      } else if (!prod.imageUrl) {
-        updates.imageUrl = DEFAULT_PRODUCT_IMAGE;
-      }
+    if (!prod.imageUrl) {
+      updates.imageUrl = matched?.imageUrl || DEFAULT_PRODUCT_IMAGE;
+    }
+    if (prod.isActive === undefined) {
+      updates.isActive = true;
+    }
+    if (prod.deletedAt === undefined) {
+      updates.deletedAt = null;
+    }
+    if (prod.deletedBy === undefined) {
+      updates.deletedBy = null;
+    }
+    if (prod.description === undefined) {
+      updates.description = '';
+    }
+    const expectedKey = buildNormalizedProductKey(prod.name, resolvedCategory, prod.unit);
+    if (prod.normalizedKey !== expectedKey) {
+      updates.normalizedKey = expectedKey;
     }
 
     if (Object.keys(updates).length > 0) {

@@ -6,9 +6,10 @@ import {
   PRODUCT_CATEGORIES,
   isValidImageUrl,
 } from '../utils/constants.js';
-import { AppError, NotFoundError, ValidationError } from '../utils/errors.js';
+import { AppError, ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
 import {
   ALLOWED_UNITS,
+  buildNormalizedProductKey,
   isCountUnit,
   roundToThree,
   roundToTwo,
@@ -35,13 +36,17 @@ function validateStockForUnit(stock, unit, fieldName = 'Stock') {
 export async function listProducts(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusParam = req.query.status;
     const stockFilter = req.query.stockStatus || req.query.filter || 'all';
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 20));
     const skip = (page - 1) * limit;
 
-    const query = {};
+    const isDeletedView = statusParam === 'deleted' || stockFilter === 'deleted';
+    const query = isDeletedView
+      ? { isActive: false }
+      : { isActive: { $ne: false } };
 
     if (search) {
       query.name = { $regex: escapeRegex(search), $options: 'i' };
@@ -51,18 +56,30 @@ export async function listProducts(req, res, next) {
       query.category = category;
     }
 
-    if (stockFilter === 'in_stock') {
-      query.currentStock = { $gte: 10 };
-    } else if (stockFilter === 'low_stock') {
-      query.currentStock = { $gt: 0, $lt: 10 };
-    } else if (stockFilter === 'out_of_stock') {
-      query.currentStock = 0;
+    if (!isDeletedView) {
+      if (stockFilter === 'in_stock') {
+        query.currentStock = { $gte: 10 };
+      } else if (stockFilter === 'low_stock') {
+        query.currentStock = { $gt: 0, $lt: 10 };
+      } else if (stockFilter === 'out_of_stock') {
+        query.currentStock = 0;
+      }
     }
 
-    const [products, total, summaryAgg] = await Promise.all([
-      Product.find(query).sort({ name: 1, _id: 1 }).skip(skip).limit(limit).lean(),
+    const findQuery = Product.find(query)
+      .sort(isDeletedView ? { deletedAt: -1, _id: -1 } : { name: 1, _id: 1 })
+      .skip(skip)
+      .limit(limit);
+
+    if (isDeletedView) {
+      findQuery.populate('deletedBy', 'displayName counterName username');
+    }
+
+    const [products, total, summaryAgg, deletedCount] = await Promise.all([
+      findQuery.lean(),
       Product.countDocuments(query),
       Product.aggregate([
+        { $match: { isActive: { $ne: false } } },
         {
           $group: {
             _id: null,
@@ -85,6 +102,7 @@ export async function listProducts(req, res, next) {
           },
         },
       ]),
+      Product.countDocuments({ isActive: false }),
     ]);
 
     const summary = summaryAgg[0] || {
@@ -94,6 +112,7 @@ export async function listProducts(req, res, next) {
       outOfStock: 0,
     };
     delete summary._id;
+    summary.deletedProducts = deletedCount;
 
     res.json({
       success: true,
@@ -113,10 +132,15 @@ export async function listProducts(req, res, next) {
 
 export async function createProduct(req, res, next) {
   try {
-    const { name, category, imageUrl, unit, sellingPrice, currentStock } = req.body || {};
+    const { name, description, category, imageUrl, unit, sellingPrice, currentStock } =
+      req.body || {};
 
     if (typeof name !== 'string' || !name.trim()) {
       throw new ValidationError('Product name is required');
+    }
+
+    if (description !== undefined && typeof description !== 'string') {
+      throw new ValidationError('Product description must be a text string');
     }
 
     const resolvedCategory = category || 'Hand Tools';
@@ -136,13 +160,31 @@ export async function createProduct(req, res, next) {
     const parsedStock = validateFiniteNonNegative(currentStock, 'Initial stock');
     validateStockForUnit(parsedStock, unit, 'Initial stock');
 
+    const normalizedKey = buildNormalizedProductKey(name, resolvedCategory, unit);
+    const duplicate = await Product.findOne({
+      isActive: { $ne: false },
+      normalizedKey,
+    }).lean();
+
+    if (duplicate) {
+      throw new ConflictError(
+        `An active product "${duplicate.name}" in category "${resolvedCategory}" (${unit}) already exists.`,
+        'DUPLICATE_PRODUCT'
+      );
+    }
+
     const product = await Product.create({
       name: name.trim(),
+      description: (description || '').trim(),
       category: resolvedCategory,
       imageUrl: imageUrl?.trim() || DEFAULT_PRODUCT_IMAGE,
       unit,
       sellingPrice: roundToTwo(parsedPrice),
       currentStock: roundToThree(parsedStock),
+      normalizedKey,
+      isActive: true,
+      deletedAt: null,
+      deletedBy: null,
     });
 
     res.status(201).json({
@@ -161,7 +203,16 @@ export async function updateProduct(req, res, next) {
       throw new ValidationError('Invalid product ID');
     }
 
-    const { name, category, imageUrl, unit, sellingPrice, restockQuantity } = req.body || {};
+    const { name, description, category, imageUrl, unit, sellingPrice, restockQuantity } =
+      req.body || {};
+
+    const existing = await Product.findById(id).lean();
+    if (!existing) {
+      throw new NotFoundError('Product not found');
+    }
+    if (existing.isActive === false) {
+      throw new ConflictError('Cannot modify a deleted product. Restore it first.', 'PRODUCT_DELETED');
+    }
 
     // Atomic restock path
     if (restockQuantity !== undefined && restockQuantity !== null) {
@@ -170,15 +221,10 @@ export async function updateProduct(req, res, next) {
         throw new ValidationError('Restock quantity must be a positive number');
       }
 
-      const existing = await Product.findById(id).lean();
-      if (!existing) {
-        throw new NotFoundError('Product not found');
-      }
-
       validateStockForUnit(qty, existing.unit, 'Restock quantity');
 
-      const updated = await Product.findByIdAndUpdate(
-        id,
+      const updated = await Product.findOneAndUpdate(
+        { _id: id, isActive: { $ne: false } },
         { $inc: { currentStock: roundToThree(qty) } },
         { new: true, runValidators: true }
       ).lean();
@@ -196,6 +242,13 @@ export async function updateProduct(req, res, next) {
         throw new ValidationError('Product name cannot be empty');
       }
       updateFields.name = name.trim();
+    }
+
+    if (description !== undefined) {
+      if (typeof description !== 'string') {
+        throw new ValidationError('Product description must be a text string');
+      }
+      updateFields.description = description.trim();
     }
 
     if (category !== undefined) {
@@ -228,8 +281,28 @@ export async function updateProduct(req, res, next) {
       throw new ValidationError('No valid fields provided for update');
     }
 
-    const updated = await Product.findByIdAndUpdate(
-      id,
+    const nextName = updateFields.name ?? existing.name;
+    const nextCategory = updateFields.category ?? existing.category;
+    const nextUnit = updateFields.unit ?? existing.unit;
+    const nextNormalizedKey = buildNormalizedProductKey(nextName, nextCategory, nextUnit);
+
+    const duplicate = await Product.findOne({
+      _id: { $ne: id },
+      isActive: { $ne: false },
+      normalizedKey: nextNormalizedKey,
+    }).lean();
+
+    if (duplicate) {
+      throw new ConflictError(
+        `Another active product "${duplicate.name}" in category "${nextCategory}" (${nextUnit}) already exists.`,
+        'DUPLICATE_PRODUCT'
+      );
+    }
+
+    updateFields.normalizedKey = nextNormalizedKey;
+
+    const updated = await Product.findOneAndUpdate(
+      { _id: id, isActive: { $ne: false } },
       { $set: updateFields },
       { new: true, runValidators: true }
     ).lean();
@@ -241,6 +314,110 @@ export async function updateProduct(req, res, next) {
     res.json({
       success: true,
       data: updated,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteProduct(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new ValidationError('Invalid product ID');
+    }
+
+    const existing = await Product.findById(id).lean();
+    if (!existing) {
+      throw new NotFoundError('Product not found');
+    }
+
+    if (existing.isActive === false) {
+      throw new ConflictError('Product is already deleted', 'ALREADY_DELETED');
+    }
+
+    const updated = await Product.findOneAndUpdate(
+      { _id: id, isActive: { $ne: false } },
+      {
+        $set: {
+          isActive: false,
+          deletedAt: new Date(),
+          deletedBy: req.user?.userId || null,
+        },
+      },
+      { new: true }
+    )
+      .populate('deletedBy', 'displayName counterName username')
+      .lean();
+
+    if (!updated) {
+      throw new ConflictError('Product is already deleted', 'ALREADY_DELETED');
+    }
+
+    res.json({
+      success: true,
+      data: updated,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function restoreProduct(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new ValidationError('Invalid product ID');
+    }
+
+    const existing = await Product.findById(id).lean();
+    if (!existing) {
+      throw new NotFoundError('Product not found');
+    }
+
+    if (existing.isActive !== false) {
+      throw new ConflictError('Product is already active', 'ALREADY_ACTIVE');
+    }
+
+    const normalizedKey = buildNormalizedProductKey(
+      existing.name,
+      existing.category,
+      existing.unit
+    );
+
+    const duplicate = await Product.findOne({
+      _id: { $ne: id },
+      isActive: { $ne: false },
+      normalizedKey,
+    }).lean();
+
+    if (duplicate) {
+      throw new ConflictError(
+        `Cannot restore "${existing.name}": an active product with the same name, category (${existing.category}), and unit (${existing.unit}) already exists.`,
+        'DUPLICATE_PRODUCT'
+      );
+    }
+
+    const restored = await Product.findOneAndUpdate(
+      { _id: id, isActive: false },
+      {
+        $set: {
+          isActive: true,
+          deletedAt: null,
+          deletedBy: null,
+          normalizedKey,
+        },
+      },
+      { new: true }
+    ).lean();
+
+    if (!restored) {
+      throw new ConflictError('Product is already active', 'ALREADY_ACTIVE');
+    }
+
+    res.json({
+      success: true,
+      data: restored,
     });
   } catch (err) {
     next(err);

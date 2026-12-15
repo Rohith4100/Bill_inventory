@@ -79,8 +79,13 @@ export default function BillingPage() {
   const [transactionRef, setTransactionRef] = useState('');
   const [manualConfirmed, setManualConfirmed] = useState(false);
 
+  // Optional Offer % (applied before GST)
+  const [offerEnabled, setOfferEnabled] = useState(false);
+  const [offerPercent, setOfferPercent] = useState('5');
+
   // Warnings
   const [reviewAlerts, setReviewAlerts] = useState([]);
+  const [unavailableProductIds, setUnavailableProductIds] = useState([]);
   const [reconciliationWarning, setReconciliationWarning] = useState('');
 
   // Success, View & Print
@@ -119,7 +124,11 @@ export default function BillingPage() {
     });
   }, [products, search, selectedCategory]);
 
-  const totals = useMemo(() => calculateCartTotals(cart), [cart]);
+  const activeOfferPercent = offerEnabled ? Math.max(0, Math.min(100, Number(offerPercent) || 0)) : 0;
+  const totals = useMemo(
+    () => calculateCartTotals(cart, activeOfferPercent),
+    [cart, activeOfferPercent]
+  );
 
   // Cash change calculation in integer paise
   const cashMetrics = useMemo(() => {
@@ -234,18 +243,22 @@ export default function BillingPage() {
 
   const handleRemoveItem = (productId) => {
     setReviewAlerts([]);
+    setUnavailableProductIds((prev) => prev.filter((id) => id !== productId));
     setCart((prev) => prev.filter((item) => item.productId !== productId));
   };
 
   const handleClearBill = () => {
     setCart([]);
     setCustomerName('');
+    setOfferEnabled(false);
+    setOfferPercent('5');
     setReviewAlerts([]);
+    setUnavailableProductIds([]);
     resetPaymentInputs();
     setRequestId(createRequestId());
   };
 
-  const syncCartWithLatestProducts = async (conflictDetails) => {
+  const syncCartWithLatestProducts = async (conflictDetails, errorCode) => {
     try {
       const res = await api.get('/products', { params: { limit: 200 } });
       const latestList = res.data.data;
@@ -253,11 +266,16 @@ export default function BillingPage() {
       const latestMap = new Map(latestList.map((p) => [p._id, p]));
 
       const alerts = [];
+      const removedIds = [];
+
       setCart((prev) =>
         prev.map((item) => {
           const latest = latestMap.get(item.productId);
           if (!latest) {
-            alerts.push(`${item.productName} is no longer available.`);
+            removedIds.push(item.productId);
+            alerts.push(
+              `${item.productName}: This product is no longer available. Please remove it from the bill.`
+            );
             return item;
           }
           if (latest.sellingPrice !== item.sellingPrice) {
@@ -287,9 +305,13 @@ export default function BillingPage() {
         })
       );
 
+      setUnavailableProductIds(removedIds);
+
       if (alerts.length === 0 && conflictDetails?.productName) {
         alerts.push(
-          `${conflictDetails.productName}: updated stock/price detected. Please review before retrying.`
+          errorCode === 'PRODUCT_INACTIVE'
+            ? `${conflictDetails.productName}: This product is no longer available. Please remove it from the bill.`
+            : `${conflictDetails.productName}: updated stock/price detected. Please review before retrying.`
         );
       }
       setReviewAlerts(alerts);
@@ -317,6 +339,14 @@ export default function BillingPage() {
         } quantity for ${invalidItem.productName}`
       );
       return false;
+    }
+
+    if (offerEnabled) {
+      const offerNum = Number(offerPercent);
+      if (offerPercent === '' || !Number.isFinite(offerNum) || offerNum < 0 || offerNum > 100) {
+        toast.error('Offer percentage must be between 0 and 100');
+        return false;
+      }
     }
 
     if (paymentMethod === 'CASH') {
@@ -355,6 +385,7 @@ export default function BillingPage() {
       const payload = {
         requestId,
         customerName: customerName.trim(),
+        offerPercent: offerEnabled ? Number(offerPercent) || 0 : 0,
         items: cart.map((item) => ({
           productId: item.productId,
           quantity: Number(item.quantity),
@@ -373,16 +404,23 @@ export default function BillingPage() {
       // Clear cart ONLY after backend confirms success
       setCart([]);
       setCustomerName('');
+      setOfferEnabled(false);
+      setOfferPercent('5');
       setReviewAlerts([]);
+      setUnavailableProductIds([]);
       resetPaymentInputs();
       setRequestId(createRequestId());
 
       await fetchDashboardData();
     } catch (err) {
       const apiErr = getApiError(err);
-      if (apiErr.code === 'INSUFFICIENT_STOCK' || apiErr.code === 'PRICE_CHANGED') {
+      if (
+        apiErr.code === 'INSUFFICIENT_STOCK' ||
+        apiErr.code === 'PRICE_CHANGED' ||
+        apiErr.code === 'PRODUCT_INACTIVE'
+      ) {
         toast.error(apiErr.message);
-        await syncCartWithLatestProducts(apiErr.details);
+        await syncCartWithLatestProducts(apiErr.details, apiErr.code);
       } else {
         toast.error(apiErr.message);
         if (paymentMethod !== 'CASH' && manualConfirmed) {
@@ -759,85 +797,149 @@ export default function BillingPage() {
                 />
               ) : (
                 <div className="space-y-2.5">
-                  {totals.lines.map((item) => (
-                    <div
-                      key={item.productId}
-                      className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <img
-                            src={item.imageUrl || DEFAULT_PRODUCT_IMAGE}
-                            alt={item.productName}
-                            onError={(e) => {
-                              e.currentTarget.src = DEFAULT_PRODUCT_IMAGE;
-                            }}
-                            className="h-10 w-10 shrink-0 rounded-md border border-slate-200 bg-white object-contain p-0.5"
-                          />
-                          <div>
-                            <div className="text-xs font-semibold text-slate-900 line-clamp-1">
-                              {item.productName}
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              {formatINR(item.sellingPrice)} / {item.unit} &middot; Avail:{' '}
-                              {formatStock(item.maxStock, item.unit)}
+                  {totals.lines.map((item) => {
+                    const isUnavailable = unavailableProductIds.includes(item.productId);
+                    return (
+                      <div
+                        key={item.productId}
+                        className={`rounded-lg border p-2.5 ${
+                          isUnavailable
+                            ? 'border-red-300 bg-red-50/70'
+                            : 'border-slate-200 bg-slate-50/70'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <img
+                              src={item.imageUrl || DEFAULT_PRODUCT_IMAGE}
+                              alt={item.productName}
+                              onError={(e) => {
+                                e.currentTarget.src = DEFAULT_PRODUCT_IMAGE;
+                              }}
+                              className="h-10 w-10 shrink-0 rounded-md border border-slate-200 bg-white object-contain p-0.5"
+                            />
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-semibold text-slate-900 line-clamp-1">
+                                  {item.productName}
+                                </span>
+                                {isUnavailable && (
+                                  <Badge variant="danger">Unavailable</Badge>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {formatINR(item.sellingPrice)} / {item.unit} &middot; Avail:{' '}
+                                {formatStock(item.maxStock, item.unit)}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveItem(item.productId)}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Remove ${item.productName}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-
-                      <div className="mt-2 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => handleStepQuantity(item.productId, -1)}
-                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                            aria-label="Decrease quantity"
+                            onClick={() => handleRemoveItem(item.productId)}
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            aria-label={`Remove ${item.productName}`}
                           >
-                            <Minus className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </button>
-                          <input
-                            type="number"
-                            min="0"
-                            max={item.maxStock}
-                            step={isCountUnit(item.unit) ? '1' : '0.1'}
-                            value={item.quantity}
-                            onChange={(e) =>
-                              handleQuantityChange(item.productId, e.target.value)
-                            }
-                            className="h-7 w-16 rounded border border-slate-300 bg-white px-2 text-center text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleStepQuantity(item.productId, 1)}
-                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                            aria-label="Increase quantity"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </button>
-                          <span className="ml-1 text-[11px] text-slate-500">{item.unit}</span>
                         </div>
 
-                        <div className="text-sm font-semibold text-slate-900">
-                          {formatINR(item.lineTotal)}
+                        <div className="mt-2 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStepQuantity(item.productId, -1)}
+                              className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                              aria-label="Decrease quantity"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min="0"
+                              max={item.maxStock}
+                              step={isCountUnit(item.unit) ? '1' : '0.1'}
+                              value={item.quantity}
+                              onChange={(e) =>
+                                handleQuantityChange(item.productId, e.target.value)
+                              }
+                              className="h-7 w-16 rounded border border-slate-300 bg-white px-2 text-center text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleStepQuantity(item.productId, 1)}
+                              className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                              aria-label="Increase quantity"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="ml-1 text-[11px] text-slate-500">{item.unit}</span>
+                          </div>
+
+                          <div className="text-sm font-semibold text-slate-900">
+                            {formatINR(item.lineTotal)}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
 
             {/* Totals & Payment Section */}
             <div className="space-y-4 border-t border-slate-200 bg-slate-50/70 p-4 sm:p-5">
+              {/* Optional Offer % (Applied Before GST) */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={offerEnabled}
+                      onChange={(e) => setOfferEnabled(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>Apply Offer % (Optional, before GST)</span>
+                  </label>
+                  {offerEnabled && totals.offerAmount > 0 && (
+                    <span className="font-semibold text-emerald-600">
+                      -{formatINR(totals.offerAmount)}
+                    </span>
+                  )}
+                </div>
+
+                {offerEnabled && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    {[2, 5, 10, 15].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setOfferPercent(String(pct))}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          Number(offerPercent) === pct
+                            ? 'bg-blue-600 text-white'
+                            : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                    <div className="ml-auto flex items-center gap-1">
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={offerPercent}
+                        onChange={(e) => setOfferPercent(e.target.value)}
+                        aria-label="Custom offer percentage"
+                        className="h-7 w-16 rounded border border-slate-300 px-2 text-right text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none"
+                      />
+                      <span className="text-slate-500">%</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="space-y-1 text-sm">
                 <div className="flex justify-between text-slate-600">
                   <span>Subtotal (Excl. GST)</span>
@@ -845,6 +947,20 @@ export default function BillingPage() {
                     {formatINR(totals.subtotal)}
                   </span>
                 </div>
+                {totals.offerAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-emerald-600">
+                      <span>Offer ({totals.offerPercent}%)</span>
+                      <span className="font-medium">-{formatINR(totals.offerAmount)}</span>
+                    </div>
+                    <div className="flex justify-between text-slate-600">
+                      <span>Taxable Subtotal</span>
+                      <span className="font-medium text-slate-900">
+                        {formatINR(totals.taxableSubtotal)}
+                      </span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between text-slate-600">
                   <span>GST (18%)</span>
                   <span className="font-medium text-slate-900">

@@ -94,6 +94,7 @@ export async function getReports(req, res, next) {
       ]),
       Bill.countDocuments({ docType: 'BILL', status: 'RETURNED' }),
       Product.aggregate([
+        { $match: { isActive: { $ne: false } } },
         {
           $group: {
             _id: null,

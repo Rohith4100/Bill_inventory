@@ -2,7 +2,9 @@ import { Router } from 'express';
 import multer from 'multer';
 import {
   createProduct,
+  deleteProduct,
   listProducts,
+  restoreProduct,
   updateProduct,
   uploadProductImage,
 } from '../controllers/productController.js';
@@ -25,5 +27,7 @@ router.get('/', listProducts);
 router.post('/', createProduct);
 router.post('/upload-image', upload.single('image'), uploadProductImage);
 router.patch('/:id', updateProduct);
+router.patch('/:id/restore', restoreProduct);
+router.delete('/:id', deleteProduct);
 
 export default router;

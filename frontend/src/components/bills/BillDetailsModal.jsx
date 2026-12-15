@@ -194,6 +194,20 @@ export default function BillDetailsModal({
                 <span>Subtotal (Excl. GST)</span>
                 <span>{formatINR(bill.subtotal)}</span>
               </div>
+              {Number(bill.offerPercent) > 0 && Number(bill.offerAmount) > 0 && (
+                <>
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Offer ({bill.offerPercent}%)</span>
+                    <span>-{formatINR(bill.offerAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Taxable Subtotal</span>
+                    <span>
+                      {formatINR(bill.taxableSubtotal ?? bill.subtotal - bill.offerAmount)}
+                    </span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>GST ({bill.gstRate ?? 18}%)</span>
                 <span>{formatINR(bill.gstAmount)}</span>
