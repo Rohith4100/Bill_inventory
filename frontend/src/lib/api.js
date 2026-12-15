@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const baseURL = import.meta.env.VITE_API_URL || '/api';
+const baseURL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const authTokenKey = 'hardwarehub_auth_token';
 
 export function getAuthToken() {
